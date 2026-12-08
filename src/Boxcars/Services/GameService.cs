@@ -432,7 +432,8 @@ public class GameService
             && left.Control.BotControlActivatedUtc == right.Control.BotControlActivatedUtc
             && left.Control.BotControlClearedUtc == right.Control.BotControlClearedUtc
             && string.Equals(left.Control.BotControlStatus, right.Control.BotControlStatus, StringComparison.Ordinal)
-            && string.Equals(left.Control.BotControlClearReason, right.Control.BotControlClearReason, StringComparison.Ordinal);
+            && string.Equals(left.Control.BotControlClearReason, right.Control.BotControlClearReason, StringComparison.Ordinal)
+            && left.Control.KeepAiWhileConnected == right.Control.KeepAiWhileConnected;
     }
 
     public async Task<IReadOnlyList<EventTimelineItem>> GetGameEventsAsync(string gameId, CancellationToken cancellationToken)

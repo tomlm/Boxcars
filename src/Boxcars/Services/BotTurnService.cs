@@ -73,6 +73,7 @@ public sealed class BotTurnService
             playerState.BotControlStatus = clearedStatus;
             playerState.BotControlClearReason = clearReason;
             playerState.BotControlClearedUtc = now;
+            playerState.Control.KeepAiWhileConnected = false;
             changed = true;
         }
 
@@ -1179,7 +1180,8 @@ public sealed class BotTurnService
         }
 
         if (SeatControllerModes.IsAiControlled(resolvedControllerMode)
-            && isConnected)
+            && isConnected
+            && !playerState.Control.KeepAiWhileConnected)
         {
             ClearActiveBotControl(playerStates, playerUserId, "Player reconnected.", BotControlStatuses.Cleared);
             return null;

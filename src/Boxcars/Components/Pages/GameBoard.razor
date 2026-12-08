@@ -3368,7 +3368,8 @@ _turnViewState.SelectedRoutePreview.MoveCount;
         var isDirectlyBound = PlayerControlRules.IsDirectlyBoundToUser(slotUserId, _currentUserId);
         var isDelegatedController = PlayerControlRules.IsDelegatedController(delegatedControllerUserId, _currentUserId);
 
-        if (isDelegatedController && PlayerHasActiveBotAssignment(slotUserId))
+        // While the AI plays a seat, nobody else plays it, its own player included.
+        if ((isDirectlyBound || isDelegatedController) && PlayerHasActiveBotAssignment(slotUserId))
         {
             return false;
         }
@@ -3418,7 +3419,8 @@ _turnViewState.SelectedRoutePreview.MoveCount;
 
             var slotUserId = _playerUserIdsByIndex.GetValueOrDefault(_gameState.ActivePlayerIndex);
             var delegatedControllerUserId = ResolveControllerUserId(slotUserId);
-            return PlayerControlRules.IsDelegatedController(delegatedControllerUserId, _currentUserId)
+            return (PlayerControlRules.IsDirectlyBoundToUser(slotUserId, _currentUserId)
+                    || PlayerControlRules.IsDelegatedController(delegatedControllerUserId, _currentUserId))
                 && PlayerHasActiveBotAssignment(slotUserId);
         }
     }
@@ -4724,6 +4726,7 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             }
 
             var control = _gameState.Players[seat.SeatIndex].Control;
+            control.KeepAiWhileConnected = false;
             if (!string.Equals(control.BotControlStatus, BotControlStatuses.Active, StringComparison.OrdinalIgnoreCase)
                 || control.BotControlClearedUtc is not null)
             {
@@ -4736,7 +4739,7 @@ _turnViewState.SelectedRoutePreview.MoveCount;
         }
     }
 
-    private void ActivateBotControl(string playerUserId)
+    private void ActivateBotControl(string playerUserId, bool keepWhileConnected)
     {
         if (_gameState is null)
         {
@@ -4759,6 +4762,7 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             control.BotControlStatus = BotControlStatuses.Active;
             control.BotControlClearReason = string.Empty;
             control.BotControlClearedUtc = null;
+            control.KeepAiWhileConnected = keepWhileConnected;
         }
     }
 
@@ -5318,14 +5322,9 @@ _turnViewState.SelectedRoutePreview.MoveCount;
         var changed = true;
         if (string.Equals(request.ControlMode, DisconnectedSeatControlModes.AI, StringComparison.OrdinalIgnoreCase))
         {
-            if (IsPlayerConnected(slotUserId))
-            {
-                ClearActiveBotControl(slotUserId, "AI control configured until disconnect.");
-            }
-            else
-            {
-                ActivateBotControl(slotUserId);
-            }
+            // The AI plays now. Turned on while the player is here, it stays until someone switches it back; turned
+            // on while they're away, it hands back when they return.
+            ActivateBotControl(slotUserId, keepWhileConnected: IsPlayerConnected(slotUserId));
         }
         else if (string.Equals(request.ControlMode, DisconnectedSeatControlModes.Manual, StringComparison.OrdinalIgnoreCase))
         {
@@ -5392,9 +5391,10 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             return IsCurrentUserGameAdmin();
         }
 
+        // Players can always hand their own seat to the AI and take it back.
         return IsCurrentUserGameAdmin()
-            || (!IsPlayerConnected(slotUserId)
-                && !PlayerControlRules.IsDirectlyBoundToUser(slotUserId, _currentUserId));
+            || PlayerControlRules.IsDirectlyBoundToUser(slotUserId, _currentUserId)
+            || !IsPlayerConnected(slotUserId);
     }
 
     private bool CanCurrentUserSelectManualControl(int playerIndex, string? slotUserId, SeatControllerState controllerState)
@@ -5456,6 +5456,16 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             return
             [
                 new PlayerControlOptionModel(DisconnectedSeatControlModes.Manual, "Puppet"),
+                new PlayerControlOptionModel(DisconnectedSeatControlModes.AI, "AI")
+            ];
+        }
+
+        // On your own seat: play it yourself or let the AI play it. Puppeting yourself means nothing.
+        if (PlayerControlRules.IsDirectlyBoundToUser(slotUserId, _currentUserId))
+        {
+            return
+            [
+                new PlayerControlOptionModel(DisconnectedSeatControlModes.Self, "Player"),
                 new PlayerControlOptionModel(DisconnectedSeatControlModes.AI, "AI")
             ];
         }
