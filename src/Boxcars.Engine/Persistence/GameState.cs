@@ -111,6 +111,12 @@ public sealed class PlayerControlState
     public DateTimeOffset? BotControlClearedUtc { get; set; }
     public string BotControlStatus { get; set; } = string.Empty;
     public string BotControlClearReason { get; set; } = string.Empty;
+
+    /// <summary>
+    /// AI was turned on while the seat's player was connected, so it keeps playing through their reconnects until
+    /// someone switches the seat back. AI turned on while they were away hands back when they return.
+    /// </summary>
+    public bool KeepAiWhileConnected { get; set; }
 }
 
 public sealed class RouteState

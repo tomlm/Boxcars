@@ -1922,7 +1922,8 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
             && left.BotControlActivatedUtc == right.BotControlActivatedUtc
             && left.BotControlClearedUtc == right.BotControlClearedUtc
             && string.Equals(left.BotControlStatus, right.BotControlStatus, StringComparison.Ordinal)
-            && string.Equals(left.BotControlClearReason, right.BotControlClearReason, StringComparison.Ordinal);
+            && string.Equals(left.BotControlClearReason, right.BotControlClearReason, StringComparison.Ordinal)
+            && left.Control.KeepAiWhileConnected == right.Control.KeepAiWhileConnected;
     }
 
     private void PublishStateChanged(

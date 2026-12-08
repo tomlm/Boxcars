@@ -180,6 +180,39 @@ public class GameService
         }
     }
 
+    // One rematch is created at a time, so two players clicking Play Again together get the same game, not one each.
+    private static readonly SemaphoreSlim RematchLock = new(1, 1);
+
+    /// <summary>
+    /// Creates the rematch of <see cref="CreateGameRequest.ReplayOfGameId"/>, or returns the one already made for it.
+    /// Everyone still at the finished game is moved to it.
+    /// </summary>
+    public async Task<GameActionResult> CreateRematchAsync(CreateGameRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (string.IsNullOrWhiteSpace(request.ReplayOfGameId))
+        {
+            return new GameActionResult { Success = false, Reason = "A rematch needs the game it follows." };
+        }
+
+        await RematchLock.WaitAsync(cancellationToken);
+        try
+        {
+            var finishedGame = await GetGameAsync(request.ReplayOfGameId, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(finishedGame?.NextGameId))
+            {
+                return new GameActionResult { Success = true, GameId = finishedGame.NextGameId };
+            }
+
+            return await CreateGameAsync(request, cancellationToken);
+        }
+        finally
+        {
+            RematchLock.Release();
+        }
+    }
+
     /// <summary>
     /// Records the rematch on the finished game, so Play Again there goes to it rather than making another, and moves
     /// everyone still at the finished game to it.
@@ -399,7 +432,8 @@ public class GameService
             && left.Control.BotControlActivatedUtc == right.Control.BotControlActivatedUtc
             && left.Control.BotControlClearedUtc == right.Control.BotControlClearedUtc
             && string.Equals(left.Control.BotControlStatus, right.Control.BotControlStatus, StringComparison.Ordinal)
-            && string.Equals(left.Control.BotControlClearReason, right.Control.BotControlClearReason, StringComparison.Ordinal);
+            && string.Equals(left.Control.BotControlClearReason, right.Control.BotControlClearReason, StringComparison.Ordinal)
+            && left.Control.KeepAiWhileConnected == right.Control.KeepAiWhileConnected;
     }
 
     public async Task<IReadOnlyList<EventTimelineItem>> GetGameEventsAsync(string gameId, CancellationToken cancellationToken)

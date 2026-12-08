@@ -280,9 +280,6 @@
     private string _mapFileName = GameService.DefaultMapFileName;
     private string _gameName = string.Empty;
     private DateTime? _gameDate = DateTime.Today;
-    private string? _appliedPresetPayload;
-    // The finished game a Play Again preset came from; its players move to the game created here.
-    private string? _replayOfGameId;
     private IReadOnlyList<CityProbabilityOverride> _cityProbabilityOverrides = [];
     private IReadOnlyList<RailroadPriceOverride> _railroadPriceOverrides = [];
     // The map randomized cities were generated for, so prices can be recomputed when the minimum price changes.
@@ -294,9 +291,6 @@
 
     [CascadingParameter]
     private Task<AuthenticationState>? AuthState { get; set; }
-
-    [SupplyParameterFromQuery(Name = "preset")]
-    private string? Preset { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -325,7 +319,6 @@
         {
             _gameName = $"Game {DateTime.Now:MMM d}";
         }
-        ApplyReplayPreset();
     }
 
     private void InitializePlayerSlots()
@@ -454,7 +447,6 @@
                 Settings = _settings,
                 CityProbabilityOverrides = _cityProbabilityOverrides,
                 RailroadPriceOverrides = _railroadPriceOverrides,
-                ReplayOfGameId = _replayOfGameId,
                 Players = _playerSlots.Select(slot => new GamePlayerSelection
                 {
                     UserId = slot.UserId,
@@ -555,7 +547,7 @@
         RecalculateRandomizedRailroadPrices();
     }
 
-    /// <summary>Prices randomized cities' railroads with the current minimum price; replay presets keep their saved prices.</summary>
+    /// <summary>Prices randomized cities' railroads with the current minimum price.</summary>
     private void RecalculateRandomizedRailroadPrices()
     {
         if (_randomizedCitiesBaseMap is null || _cityProbabilityOverrides.Count == 0)
@@ -620,74 +612,6 @@
         {
             _generatingRandomCities = false;
         }
-    }
-
-    private void ApplyReplayPreset()
-    {
-        if (string.IsNullOrWhiteSpace(Preset)
-            || string.Equals(Preset, _appliedPresetPayload, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        var replayPreset = ReplayGamePresetSerialization.Deserialize(Preset);
-        if (replayPreset is null)
-        {
-            _validationMessage = "Unable to load the replay setup.";
-            return;
-        }
-
-        var presetPlayers = replayPreset.Players
-            .Where(player => !string.IsNullOrWhiteSpace(player.UserId))
-            .Take(Math.Max(2, Math.Min(6, replayPreset.Players.Count)))
-            .ToList();
-
-        if (presetPlayers.Count < 2)
-        {
-            _validationMessage = "Replay setup must include at least two players.";
-            return;
-        }
-
-        var currentUserIndex = presetPlayers.FindIndex(player =>
-            string.Equals(player.UserId, _currentUserId, StringComparison.Ordinal));
-        if (currentUserIndex < 0)
-        {
-            _validationMessage = "Replay setup must include your player seat.";
-            return;
-        }
-
-        _playerCount = presetPlayers.Count;
-        _replayOfGameId = replayPreset.ReplayOfGameId;
-        _gameName = string.IsNullOrWhiteSpace(replayPreset.Name) ? _gameName : replayPreset.Name;
-        _gameDate = replayPreset.GameDate?.LocalDateTime.Date ?? _gameDate;
-        _settings = replayPreset.Settings;
-        _mapFileName = string.IsNullOrWhiteSpace(replayPreset.MapFileName)
-            ? GameService.DefaultMapFileName
-            : replayPreset.MapFileName;
-        _cityProbabilityOverrides = replayPreset.CityProbabilityOverrides;
-        _randomizedCitiesBaseMap = null;
-        _railroadPriceOverrides = replayPreset.RailroadPriceOverrides;
-        _regionProbabilityPreview = BuildRegionProbabilityPreview(replayPreset.CityProbabilityOverrides);
-        _cityProbabilitySummary = _cityProbabilityOverrides.Count == 0
-            ? "Using default city probabilities."
-            : $"Randomized {_cityProbabilityOverrides.Count:N0} city probabilities loaded from preset.";
-        _playerSlots.Clear();
-
-        for (var index = 0; index < presetPlayers.Count; index++)
-        {
-            var player = presetPlayers[index];
-            _playerSlots.Add(new PlayerSlot
-            {
-                UserId = player.UserId,
-                AssignedColor = PlayerColorOptions.NormalizeOrDefault(player.Color),
-                IsColorChosen = true,
-                IsAdmin = IsAdminByDefault(FindProfile(player.UserId)),
-                IsCreatorSeat = index == currentUserIndex
-            });
-        }
-
-        _validationMessage = null;
-        _appliedPresetPayload = Preset;
     }
 
     /// <summary>
@@ -807,19 +731,6 @@
             .ToList();
     }
 
-    private static IReadOnlyList<RegionDistributionPreview> BuildRegionProbabilityPreview(IReadOnlyList<CityProbabilityOverride> cityProbabilityOverrides)
-    {
-        return cityProbabilityOverrides
-            .GroupBy(entry => entry.RegionCode, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new RegionDistributionPreview(
-                group.Key,
-                group.Key,
-                group.Sum(entry => entry.Probability)))
-            .OrderByDescending(region => region.Probability)
-            .ThenBy(region => region.RegionName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-
     // Google and Microsoft accounts are admins unless unchecked; email accounts, which anyone can sign in as, and bots aren't.
     private static bool IsAdminByDefault(ApplicationUser? profile) => profile is { IsBot: false } && !EmailLoginService.IsEmailOnly(profile);
 
@@ -830,7 +741,7 @@
         // Empty until a player is picked, so an empty seat never takes a color a player prefers.
         public string AssignedColor { get; set; } = string.Empty;
 
-        /// <summary>Whether the admin picked this color (or a replay preset set it), so it isn't reassigned.</summary>
+        /// <summary>Whether the admin picked this color, so it isn't reassigned.</summary>
         public bool IsColorChosen { get; set; }
 
         public bool IsAdmin { get; set; }

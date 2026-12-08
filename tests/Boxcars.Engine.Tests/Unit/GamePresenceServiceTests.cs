@@ -285,6 +285,61 @@ public class GamePresenceServiceTests
     }
 
     [Fact]
+    public async Task SetMockConnectionState_HumanReconnect_KeepsAiTurnedOnWhileConnected()
+    {
+        var gamesTable = new FakeGamesTableClient(
+            new GameEntity
+            {
+                PartitionKey = "game-1",
+                RowKey = "GAME",
+                GameId = "game-1",
+                Seats =
+                [
+                    new GameSeatDefinition
+                    {
+                        SeatIndex = 0,
+                        PlayerUserId = "target",
+                        DisplayName = "Target",
+                        Color = "#111111"
+                    }
+                ]
+            },
+            new GamePlayerStateEntity
+            {
+                PartitionKey = "game-1",
+                RowKey = GamePlayerStateEntity.BuildRowKey(0),
+                GameId = "game-1",
+                SeatIndex = 0,
+                PlayerUserId = "target",
+                ControllerMode = SeatControllerModes.AI,
+                BotDefinitionId = "target",
+                BotControlStatus = BotControlStatuses.Active,
+                Control = { KeepAiWhileConnected = true }
+            });
+        var usersTable = new FakeUsersTableClient(new ApplicationUser
+        {
+            PartitionKey = "USER",
+            RowKey = "target",
+            UserName = "target",
+            NormalizedUserName = "TARGET",
+            Email = "target@example.com",
+            NormalizedEmail = "TARGET@EXAMPLE.COM",
+            IsBot = false
+        });
+        var service = new GamePresenceService(gamesTable, usersTable, cleanupInterval: Timeout.InfiniteTimeSpan);
+
+        service.SetMockConnectionState("game-1", "target", isConnected: false);
+        service.SetMockConnectionState("game-1", "target", isConnected: true);
+
+        await Task.Delay(50);
+
+        var snapshot = GameEventSerialization.DeserializeSnapshot(gamesTable.Events.Last().SerializedGameState);
+        Assert.Equal(BotControlStatuses.Active, snapshot.Players[0].Control.BotControlStatus);
+        Assert.Null(snapshot.Players[0].Control.BotControlClearedUtc);
+        Assert.True(snapshot.Players[0].Control.KeepAiWhileConnected);
+    }
+
+    [Fact]
     public async Task SetMockConnectionState_BotReconnect_DoesNotClearDedicatedBotControl()
     {
         var gamesTable = new FakeGamesTableClient(
@@ -546,6 +601,7 @@ public class GamePresenceServiceTests
             BotControlClearedUtc = entity.BotControlClearedUtc,
             BotControlStatus = entity.BotControlStatus,
             BotControlClearReason = entity.BotControlClearReason,
+            Control = { KeepAiWhileConnected = entity.Control.KeepAiWhileConnected },
             TurnsTaken = entity.TurnsTaken,
             FreightTurnCount = entity.FreightTurnCount,
             FreightRollTotal = entity.FreightRollTotal,

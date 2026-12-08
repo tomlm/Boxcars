@@ -608,7 +608,9 @@ public sealed class GamePresenceService : IDisposable
                 foreach (var playerState in playerStates.Where(playerState =>
                              string.Equals(playerState.PlayerUserId, playerUserId, StringComparison.OrdinalIgnoreCase)
                              && string.Equals(playerState.Control.BotControlStatus, BotControlStatuses.Active, StringComparison.OrdinalIgnoreCase)
-                             && playerState.Control.BotControlClearedUtc is null))
+                             && playerState.Control.BotControlClearedUtc is null
+                             // AI the player turned on while connected stays until someone switches it back.
+                             && !playerState.Control.KeepAiWhileConnected))
                 {
                     if (playerState.SeatIndex < 0 || playerState.SeatIndex >= snapshot.Players.Count)
                     {

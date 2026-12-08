@@ -152,7 +152,8 @@ public static class GameSeatStateProjection
             BotControlActivatedUtc = controlState.BotControlActivatedUtc,
             BotControlClearedUtc = controlState.BotControlClearedUtc,
             BotControlStatus = controlState.BotControlStatus,
-            BotControlClearReason = controlState.BotControlClearReason
+            BotControlClearReason = controlState.BotControlClearReason,
+            KeepAiWhileConnected = controlState.KeepAiWhileConnected
         };
     }
 

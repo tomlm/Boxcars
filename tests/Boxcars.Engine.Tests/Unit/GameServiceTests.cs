@@ -16,10 +16,13 @@ namespace Boxcars.Engine.Tests.Unit;
 public class GameServiceTests
 {
     [Theory]
-    [InlineData("Game 3/1/25", "Game 3/1/25 2")]
-    [InlineData("Game 3/1/25 2", "Game 3/1/25 3")]
-    [InlineData("Game 3/1/25 9", "Game 3/1/25 10")]
-    public void BuildReplayName_IncrementsTrailingReplayCounter(string currentName, string expectedReplayName)
+    [InlineData("Game 3/1/25 (Round 2)", "Game 3/1/25 (Round 3)")]
+    [InlineData("Game 3/1/25 (Round 9)", "Game 3/1/25 (Round 10)")]
+    [InlineData("Game Nov 17 (Round 2)", "Game Nov 17 (Round 3)")]
+    // Rematches named before rounds.
+    [InlineData("Game 3/1/25 2", "Game 3/1/25 (Round 3)")]
+    [InlineData("Game 3/1/25 9", "Game 3/1/25 (Round 10)")]
+    public void BuildReplayName_CountsUpTheRound(string currentName, string expectedReplayName)
     {
         var replayName = ReplayGameNaming.BuildReplayName(currentName, isReplay: true);
 
@@ -27,9 +30,10 @@ public class GameServiceTests
     }
 
     [Theory]
-    [InlineData("Game night", "Game night 2")]
-    [InlineData("Game Nov 17", "Game Nov 17 2")]
-    public void BuildReplayName_KeepsANumberThatIsPartOfAnOriginalGamesName(string currentName, string expectedReplayName)
+    [InlineData("Game night", "Game night (Round 2)")]
+    [InlineData("Game Nov 17", "Game Nov 17 (Round 2)")]
+    [InlineData("Game 3/1/25", "Game 3/1/25 (Round 2)")]
+    public void BuildReplayName_StartsRoundTwoAfterAnOriginalGame(string currentName, string expectedReplayName)
     {
         var replayName = ReplayGameNaming.BuildReplayName(currentName, isReplay: false);
 
@@ -63,6 +67,50 @@ public class GameServiceTests
         Assert.Equal(["event 0"], oldest.Items.Select(item => item.Description).ToArray());
         Assert.Null(oldest.OlderThanRowKey);
     }
+
+    [Fact]
+    public async Task CreateRematchAsync_GoesToTheRematchAlreadyMade()
+    {
+        var finishedGame = CreateGame("game-1", "Playing", "alice@example.com", "bob@example.com");
+        finishedGame.NextGameId = "game-2";
+        var engine = new FakeGameEngine();
+        var service = new GameService(new FakeGamesTableClient([finishedGame], [], []), new FakeUsersTableClient(), new FakeHubContext(), engine);
+
+        var result = await service.CreateRematchAsync(CreateRematchRequest("game-1"), CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("game-2", result.GameId);
+        Assert.Empty(engine.CreatedGames);
+    }
+
+    [Fact]
+    public async Task CreateRematchAsync_TwoPlayersAtOnce_MakeOneRematch()
+    {
+        var gamesTable = new FakeGamesTableClient([CreateGame("game-1", "Playing", "alice@example.com", "bob@example.com")], [], []);
+        var engine = new FakeGameEngine();
+        var service = new GameService(gamesTable, new FakeUsersTableClient(), new FakeHubContext(), engine);
+
+        var results = await Task.WhenAll(
+            service.CreateRematchAsync(CreateRematchRequest("game-1"), CancellationToken.None),
+            service.CreateRematchAsync(CreateRematchRequest("game-1"), CancellationToken.None));
+
+        Assert.Single(engine.CreatedGames);
+        Assert.All(results, result => Assert.True(result.Success));
+        Assert.Equal(results[0].GameId, results[1].GameId);
+        Assert.Equal(results[0].GameId, gamesTable.Games.Single(game => game.GameId == "game-1").NextGameId);
+    }
+
+    private static CreateGameRequest CreateRematchRequest(string finishedGameId) => new()
+    {
+        CreatorUserId = "alice@example.com",
+        ReplayOfGameId = finishedGameId,
+        Name = "Game night (Round 2)",
+        Players =
+        [
+            new GamePlayerSelection { UserId = "bob@example.com", DisplayName = "Bob", Color = "red" },
+            new GamePlayerSelection { UserId = "alice@example.com", DisplayName = "Alice", Color = "blue" }
+        ]
+    };
 
     [Fact]
     public void ReplayTurnOrder_PoorestGoesFirstAndTheWinnerLast()
@@ -374,6 +422,13 @@ public class GameServiceTests
 
             var tableEntity = entity as TableEntity ?? throw new InvalidOperationException("Expected table entity.");
 
+            if (string.Equals(tableEntity.RowKey, "GAME", StringComparison.Ordinal))
+            {
+                var game = Games.Single(existing => string.Equals(existing.GameId, tableEntity.PartitionKey, StringComparison.Ordinal));
+                game.NextGameId = tableEntity.GetString(nameof(GameEntity.NextGameId)) ?? game.NextGameId;
+                return Task.FromResult<Response>(new FakeResponse((int)HttpStatusCode.NoContent));
+            }
+
             var playerState = PlayerStates.Single(existing =>
                 string.Equals(existing.PartitionKey, tableEntity.PartitionKey, StringComparison.Ordinal)
                 && string.Equals(existing.RowKey, tableEntity.RowKey, StringComparison.Ordinal));
@@ -438,9 +493,14 @@ public class GameServiceTests
             remove { }
         }
 
-        public Task<string> CreateGameAsync(CreateGameRequest request, GameCreationOptions? options = null, CancellationToken cancellationToken = default)
+        public List<CreateGameRequest> CreatedGames { get; } = [];
+
+        public async Task<string> CreateGameAsync(CreateGameRequest request, GameCreationOptions? options = null, CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException();
+            // Yield, so a second caller racing this one gets to run meanwhile.
+            await Task.Yield();
+            CreatedGames.Add(request);
+            return options?.PreferredGameId ?? Guid.NewGuid().ToString("N");
         }
 
         public Task<global::Boxcars.Engine.Persistence.GameState> GetCurrentStateAsync(string gameId, CancellationToken cancellationToken = default)
@@ -459,7 +519,7 @@ public class GameServiceTests
 
         public Task StartGameAsync(string gameId, CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException();
+            return Task.CompletedTask;
         }
 
         public Task<Boxcars.Data.Maps.RouteSuggestionResult> SuggestRouteAsync(string gameId, int playerIndex, string? destinationNodeId, IReadOnlyCollection<int> playersNotToRover, CancellationToken cancellationToken = default)
@@ -576,6 +636,8 @@ public class GameServiceTests
             Name = entity.Name,
             GameDate = entity.GameDate,
             State = entity.State,
+            ReplayOfGameId = entity.ReplayOfGameId,
+            NextGameId = entity.NextGameId,
             MapFileName = entity.MapFileName,
             MaxPlayers = entity.MaxPlayers,
             CurrentPlayerCount = entity.CurrentPlayerCount,
