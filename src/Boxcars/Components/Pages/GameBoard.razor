@@ -235,7 +235,7 @@ else
                                             <MudStack Spacing="0" Class="overflow-hidden flex-grow-1">
                                                 <MudText Typo="Typo.body2">@Slang(item.Message)</MudText>
                                             </MudStack>
-                                            @if (item.CanUndo)
+                                            @if (item.CanUndo && IsCurrentUserGameAdmin())
                                             {
                                                 <MudButton Size="Size.Small"
                                                            Variant="Variant.Outlined"
@@ -842,19 +842,33 @@ else
             return;
         }
 
-        var playerStates = GetCurrentPlayerStates();
-        if (playerStates.Count < 2)
+        var seats = gameEntity.Seats.OrderBy(seat => seat.SeatIndex).ToList();
+        if (seats.Count < 2)
         {
             ShowNotification("Unable to prepare replay: game players were not found.", Severity.Error);
             return;
         }
 
+        // The same players, colors and admins as the finished game.
+        var players = seats
+            .Select(seat => new GamePlayerSelection
+            {
+                UserId = seat.PlayerUserId,
+                DisplayName = seat.DisplayName,
+                Color = seat.Color,
+                IsAdmin = seat.IsAdmin
+                    ?? string.Equals(seat.PlayerUserId, gameEntity.CreatorId, StringComparison.OrdinalIgnoreCase)
+            })
+            .ToList();
+
         _startingReplayGame = true;
 
         try
         {
-            var presetPayload = ReplayGamePresetSerialization.Serialize(new ReplayGamePreset
+            // The finished game stays, with its history and stats; the rematch is a new game, started straight away.
+            var result = await GameService.CreateRematchAsync(new CreateGameRequest
             {
+                CreatorUserId = _currentUserId,
                 ReplayOfGameId = GameId,
                 Name = ReplayGameNaming.BuildReplayName(gameEntity.Name, isReplay: !string.IsNullOrWhiteSpace(gameEntity.ReplayOfGameId)),
                 GameDate = gameEntity.GameDate,
@@ -862,14 +876,17 @@ else
                 Settings = GameSettingsResolver.Resolve(gameEntity).Settings,
                 CityProbabilityOverrides = gameEntity.CityProbabilityOverrides,
                 RailroadPriceOverrides = gameEntity.RailroadPriceOverrides,
-                // A rematch: whoever did worst moves first, and the winner moves last.
-                Players = _gameState is null
-                    ? GameSeatStateProjection.BuildSeatSelections(playerStates)
-                    : ReplayTurnOrder.Order(GameSeatStateProjection.BuildSeatSelections(playerStates), _gameState)
-            });
+                // Whoever did worst moves first, and the winner moves last.
+                Players = _gameState is null ? players : ReplayTurnOrder.Order(players, _gameState)
+            }, CancellationToken.None);
 
-            // The finished game stays, with its history and stats; the rematch is a new game.
-            Navigation.NavigateTo($"/games/new?preset={presetPayload}");
+            if (!result.Success || string.IsNullOrWhiteSpace(result.GameId))
+            {
+                ShowNotification(result.Reason ?? "Unable to start the rematch.", Severity.Error);
+                return;
+            }
+
+            GoToNextGame(result.GameId);
         }
         finally
         {
@@ -3765,7 +3782,8 @@ _turnViewState.SelectedRoutePreview.MoveCount;
     {
         if (string.IsNullOrWhiteSpace(GameId)
             || string.IsNullOrWhiteSpace(_currentUserId)
-            || string.IsNullOrWhiteSpace(item.EventBaseId))
+            || string.IsNullOrWhiteSpace(item.EventBaseId)
+            || !IsCurrentUserGameAdmin())
         {
             return;
         }

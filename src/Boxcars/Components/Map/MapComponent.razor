@@ -216,22 +216,6 @@
                     }
                 </g>
 
-                @if (_renderModel.Cities.Any(city => IsHomeCity(city.Name)))
-                {
-                    <g class="game-map-home-cities">
-                        @foreach (var city in _renderModel.Cities.Where(city => IsHomeCity(city.Name)))
-                        {
-                            <rect x="@(city.X - 1.4)"
-                                  y="@(city.Y - 1.4)"
-                                  width="2.8"
-                                  height="2.8"
-                                  rx="0.2"
-                                  ry="0.2"
-                                  fill="@GetCityFillColor(city.Name)" />
-                        }
-                    </g>
-                    }
-
                 @if (_playerStartCityMarkers.Count > 0
                     || _playerDestinationCityMarkers.Count > 0
                     || _playerCurrentLocationMarkers.Count > 0
@@ -2811,22 +2795,6 @@
         }
 
         return cls;
-    }
-
-    private string GetCityFillColor(string cityName)
-    {
-        var homePlayer = PlayerStates?.FirstOrDefault(playerState =>
-            !string.IsNullOrWhiteSpace(playerState.HomeCityName)
-            && string.Equals(playerState.HomeCityName, cityName, StringComparison.OrdinalIgnoreCase));
-
-        return string.IsNullOrWhiteSpace(homePlayer?.Color)
-            ? "#000000"
-            : homePlayer.Color;
-    }
-
-    private bool IsHomeCity(string cityName)
-    {
-        return !string.Equals(GetCityFillColor(cityName), "#000000", StringComparison.OrdinalIgnoreCase);
     }
 
     private bool IsRailroadSegmentInSelectedRoute(RailroadRenderSegment segment)

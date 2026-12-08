@@ -1,7 +1,6 @@
-using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Boxcars.Engine.Persistence;
-using Microsoft.AspNetCore.WebUtilities;
 
 namespace Boxcars.Data;
 
@@ -44,20 +43,6 @@ public sealed record CreateGameRequest
     public string? ReplayOfGameId { get; init; }
 
     public int MaxPlayers => Players.Count;
-}
-
-public sealed record ReplayGamePreset
-{
-    /// <summary>The finished game Play Again was clicked in.</summary>
-    public string? ReplayOfGameId { get; init; }
-
-    public string Name { get; init; } = string.Empty;
-    public DateTimeOffset? GameDate { get; init; }
-    public string MapFileName { get; init; } = "U21MAP.RB3";
-    public IReadOnlyList<GamePlayerSelection> Players { get; init; } = [];
-    public GameSettings Settings { get; init; } = GameSettings.Default;
-    public IReadOnlyList<CityProbabilityOverride> CityProbabilityOverrides { get; init; } = [];
-    public IReadOnlyList<RailroadPriceOverride> RailroadPriceOverrides { get; init; } = [];
 }
 
 public sealed record CityProbabilityOverride
@@ -199,35 +184,6 @@ public static class RailroadPriceOverrideSerialization
     }
 }
 
-public static class ReplayGamePresetSerialization
-{
-    public static string Serialize(ReplayGamePreset preset)
-    {
-        ArgumentNullException.ThrowIfNull(preset);
-
-        var json = JsonSerializer.Serialize(preset);
-        return WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(json));
-    }
-
-    public static ReplayGamePreset? Deserialize(string? payload)
-    {
-        if (string.IsNullOrWhiteSpace(payload))
-        {
-            return null;
-        }
-
-        try
-        {
-            var json = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(payload));
-            return JsonSerializer.Deserialize<ReplayGamePreset>(json);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-}
-
 public static class ReplayTurnOrder
 {
     /// <summary>
@@ -253,26 +209,34 @@ public static class ReplayTurnOrder
 
 public static class ReplayGameNaming
 {
+    private static readonly Regex RoundSuffix = new(@"^(?<name>.+?)\s*\(Round (?<round>\d+)\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>
-    /// The name of a rematch: "Game night" becomes "Game night 2", then "Game night 3". Only a game that is itself a
-    /// rematch has its trailing number counted up, so a number that is part of the name ("Game Nov 17") is kept and
-    /// gets " 2" after it.
+    /// The name of a rematch: "Game night" becomes "Game night (Round 2)", then "Game night (Round 3)". A rematch named
+    /// before rounds ("Game night 2") also counts up, to "Game night (Round 3)"; only a game that is itself a rematch
+    /// is read that way, so a number that is part of the name ("Game Nov 17") is kept.
     /// </summary>
     public static string BuildReplayName(string? gameName, bool isReplay)
     {
         var trimmedName = string.IsNullOrWhiteSpace(gameName)
             ? "Game"
             : gameName.Trim();
-        var lastSpaceIndex = trimmedName.LastIndexOf(' ');
 
+        var roundMatch = RoundSuffix.Match(trimmedName);
+        if (roundMatch.Success && int.TryParse(roundMatch.Groups["round"].Value, out var round))
+        {
+            return $"{roundMatch.Groups["name"].Value} (Round {round + 1})";
+        }
+
+        var lastSpaceIndex = trimmedName.LastIndexOf(' ');
         if (isReplay
             && lastSpaceIndex > 0
             && int.TryParse(trimmedName[(lastSpaceIndex + 1)..], out var replayNumber)
             && replayNumber >= 2)
         {
-            return $"{trimmedName[..lastSpaceIndex]} {replayNumber + 1}";
+            return $"{trimmedName[..lastSpaceIndex]} (Round {replayNumber + 1})";
         }
 
-        return $"{trimmedName} 2";
+        return $"{trimmedName} (Round 2)";
     }
 }
