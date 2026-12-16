@@ -221,7 +221,8 @@ public class GameEngineServiceAiHistoryTests
         };
         var service = new GameEngineService(
             new TestWebHostEnvironment(),
-            new ResumeAutomaticTurnFlowGamesTableClient(gameEntity),
+            // Keeps the states the flow saves, as the real table does: the flow reads seat control back from them.
+            new RecordingGamesTableClient(gameEntity),
             presenceService,
             BotTurnServiceTestHarness.CreateServiceWithUsers(
                 presenceService,
@@ -247,6 +248,78 @@ public class GameEngineServiceAiHistoryTests
 
         Assert.True(engine.CurrentTurn.TurnNumber > startingTurnNumber);
         Assert.Equal(Boxcars.Engine.Domain.GameStatus.InProgress, engine.GameStatus);
+    }
+
+    [Fact]
+    public async Task AdvanceAutomaticTurnFlowAsync_SeatPutOnAiWhileBotsPlay_KeepsTheAiControl()
+    {
+        // Issue #203: a player put on AI from the board while the bots were playing lost it again, because the flow
+        // saved its own old copy of every seat's control with each bot action.
+        var presenceService = new GamePresenceService();
+        presenceService.SetMockConnectionState("game-1", "alice-user", isConnected: true);
+
+        var gameEntity = new GameEntity
+        {
+            PartitionKey = "game-1",
+            RowKey = "GAME",
+            GameId = "game-1",
+            // Not Playing, so the resume the pause schedules stops straight away instead of playing on in the background.
+            State = PersistedGameStates.Lobby,
+            Seats =
+            [
+                new GameSeatDefinition { SeatIndex = 0, PlayerUserId = "alice-user", DisplayName = "Alice" },
+                new GameSeatDefinition { SeatIndex = 1, PlayerUserId = "bob-bot", DisplayName = "Bob" },
+                new GameSeatDefinition { SeatIndex = 2, PlayerUserId = "charlie-bot", DisplayName = "Charlie" }
+            ]
+        };
+        var gamesTable = new RecordingGamesTableClient(gameEntity);
+        var service = new GameEngineService(
+            new TestWebHostEnvironment(),
+            gamesTable,
+            presenceService,
+            BotTurnServiceTestHarness.CreateServiceWithUsers(
+                presenceService,
+                [
+                    BotTurnServiceTestHarness.CreateUser("bob-bot", "Bob", isBot: true),
+                    BotTurnServiceTestHarness.CreateUser("charlie-bot", "Charlie", isBot: true)
+                ]),
+            new GameSettingsResolver(),
+            Options.Create(new BotOptions { AutomaticActionDelayMilliseconds = 0 }),
+            NullLogger<GameEngineService>.Instance);
+
+        var (engine, _) = GameEngineFixture.CreateTestEngine(GameEngineFixture.ThreePlayerNames);
+        engine.Players[0].IsBankrupt = true;
+        engine.Players[0].IsActive = false;
+        engine.CurrentTurn.ActivePlayer = engine.Players[1];
+        engine.CurrentTurn.Phase = TurnPhase.DrawDestination;
+        SetMapReady(service);
+        SetMapDefinition(service, engine.MapDefinition);
+        SetCachedGameEngine(service, "game-1", engine);
+
+        // Right after the bots' first action is saved, the board saves Alice's seat on AI.
+        gamesTable.EventAdded = botEvent =>
+        {
+            var snapshot = GameEventSerialization.DeserializeSnapshot(botEvent.SerializedGameState);
+            snapshot.Players[0].Control.ControllerMode = SeatControllerModes.AI;
+            snapshot.Players[0].Control.BotControlStatus = BotControlStatuses.Active;
+            snapshot.Players[0].Control.KeepAiWhileConnected = true;
+            gamesTable.Events.Add(new GameEventEntity
+            {
+                PartitionKey = "game-1",
+                RowKey = GameEventRows.CreateRowKey(DateTime.UtcNow),
+                GameId = "game-1",
+                EventKind = "SeatControlUpdated",
+                SerializedGameState = GameEventSerialization.SerializeSnapshot(snapshot)
+            });
+        };
+
+        await InvokeAdvanceAutomaticTurnFlowAsync(service, gameEntity, "game-1", engine);
+
+        // The bots played on after the change, and every state they saved kept Alice on AI.
+        var seatControlEventIndex = gamesTable.Events.FindIndex(gameEvent => gameEvent.EventKind == "SeatControlUpdated");
+        Assert.True(seatControlEventIndex >= 0 && seatControlEventIndex < gamesTable.Events.Count - 1);
+        Assert.All(gamesTable.Events.Skip(seatControlEventIndex), gameEvent =>
+            Assert.Equal(SeatControllerModes.AI, GameEventSerialization.DeserializeSnapshot(gameEvent.SerializedGameState).Players[0].Control.ControllerMode));
     }
 
     [Fact]
@@ -648,6 +721,50 @@ public class GameEngineServiceAiHistoryTests
         public override AsyncPageable<T> QueryAsync<T>(string? filter = null, int? maxPerPage = null, IEnumerable<string>? select = null, CancellationToken cancellationToken = default)
         {
             return AsyncPageable<T>.FromPages([Page<T>.FromValues([], null, new FakeResponse((int)HttpStatusCode.OK))]);
+        }
+    }
+
+    /// <summary>
+    /// A games table that keeps the events written to it and reads them back newest first, in the order written.
+    /// <see cref="EventAdded"/> runs once, after the first event is written.
+    /// </summary>
+    private sealed class RecordingGamesTableClient(GameEntity gameEntity) : TableClient
+    {
+        public List<GameEventEntity> Events { get; } = [];
+
+        public Action<GameEventEntity>? EventAdded { get; set; }
+
+        public override Task<Response<T>> GetEntityAsync<T>(string partitionKey, string rowKey, IEnumerable<string>? select = null, CancellationToken cancellationToken = default)
+        {
+            if (typeof(T) == typeof(GameEntity)
+                && string.Equals(partitionKey, gameEntity.PartitionKey, StringComparison.Ordinal)
+                && string.Equals(rowKey, gameEntity.RowKey, StringComparison.Ordinal))
+            {
+                return Task.FromResult(Response.FromValue((T)(ITableEntity)gameEntity, new FakeResponse((int)HttpStatusCode.OK)));
+            }
+
+            throw new RequestFailedException((int)HttpStatusCode.NotFound, "Not found");
+        }
+
+        public override Task<Response> AddEntityAsync<T>(T entity, CancellationToken cancellationToken = default)
+        {
+            if (entity is GameEventEntity gameEvent)
+            {
+                Events.Add(gameEvent);
+                var eventAdded = EventAdded;
+                EventAdded = null;
+                eventAdded?.Invoke(gameEvent);
+            }
+
+            return Task.FromResult<Response>(new FakeResponse((int)HttpStatusCode.NoContent));
+        }
+
+        public override AsyncPageable<T> QueryAsync<T>(string? filter = null, int? maxPerPage = null, IEnumerable<string>? select = null, CancellationToken cancellationToken = default)
+        {
+            var values = typeof(T) == typeof(GameEventEntity)
+                ? Events.AsEnumerable().Reverse().Cast<T>().ToList()
+                : [];
+            return AsyncPageable<T>.FromPages([Page<T>.FromValues(values, null, new FakeResponse((int)HttpStatusCode.OK))]);
         }
     }
 
