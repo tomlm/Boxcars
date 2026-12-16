@@ -688,6 +688,93 @@ public sealed class GameEngine : ObservableBase
     }
 
     /// <summary>
+    /// The ways to make the active player's move this roll, for the player to choose, in this order: the lay-up the
+    /// go-in-or-lay-up comparison found (<see cref="AlternativeRouteKind.StayFriendly"/>),
+    /// <see cref="AlternativeRouteKind.Direct"/>, and for each opponent with railroads, the cheapest route riding only
+    /// theirs (<see cref="AlternativeRouteKind.ViaPlayer"/>). Offered only when the destination is unfriendly or the
+    /// player starts where only opponents' railroads run (so which one to leave on is the choice), and the cheapest
+    /// route's move this roll rides an opponent's railroad. The first making the same move this roll as
+    /// <paramref name="recommended"/> (the route <see cref="SuggestRouteForPlayer(int, RouteSuggestionOptions)"/> just
+    /// gave them) is marked <see cref="AlternativeRoute.IsRecommended"/>. Routes making the same move are all offered.
+    /// Does NOT mutate state.
+    /// </summary>
+    public IReadOnlyList<AlternativeRoute> SuggestAlternativeRoutes(int playerIndex, Route recommended)
+    {
+        ArgumentNullException.ThrowIfNull(recommended);
+        if (playerIndex < 0 || playerIndex >= Players.Count)
+            throw new ArgumentOutOfRangeException(nameof(playerIndex));
+
+        var player = Players[playerIndex];
+        if (!IsThisTurnsMovementKnown(player)
+            || recommended.Segments.Count == 0
+            || player.CurrentNodeId is not { } startNodeId
+            || player.Destination is not { } destination
+            || FindCityNodeId(destination) is not { } destNodeId
+            || (IsFriendlyCityNodeForPlayer(player, destNodeId) && IsFriendlyCityNodeForPlayer(player, startNodeId)))
+        {
+            return [];
+        }
+
+        var movement = CurrentTurn.MovementRemaining;
+        if (FindCheapestRoute(startNodeId, destNodeId, player) is not { } cheapest
+            || !cheapest.Segments.Take(movement).Any(segment => IsUnfriendlyRailroadForPlayer(player, segment.RailroadIndex)))
+        {
+            return [];
+        }
+
+        // What the player commits is this roll's move, so routes that make the same move are the same choice.
+        string MoveKey(Route route) => string.Join(';', route.Segments.Take(movement).Select(segment => $"{segment.FromNodeId}|{segment.ToNodeId}|{segment.RailroadIndex}"));
+        var recommendedMove = MoveKey(recommended);
+        var alternatives = new List<AlternativeRoute>();
+        void Offer(AlternativeRouteKind kind, Route? route, Player? viaPlayer = null)
+        {
+            if (route is not { Segments.Count: > 0 })
+            {
+                return;
+            }
+
+            // Routes making the same move are all offered: each says something different about the way ahead. The first
+            // making the recommended move stands for the recommendation and is it, so the player gets exactly it.
+            var isRecommended = !alternatives.Any(alternative => alternative.IsRecommended)
+                && string.Equals(MoveKey(route), recommendedMove, StringComparison.OrdinalIgnoreCase);
+            alternatives.Add(new AlternativeRoute(kind, isRecommended ? recommended : route, viaPlayer, isRecommended));
+        }
+
+        // The comparison runs with the recommended route, so its best lay-up is there even when going in won.
+        if (LastApproachDecision is { Evaluated: true, LayUpSteps.Count: > 0 } approach)
+        {
+            Offer(AlternativeRouteKind.StayFriendly, BuildLayUpRoute(player, startNodeId, approach));
+        }
+
+        Offer(AlternativeRouteKind.Direct, FindDirectRoute(startNodeId, destNodeId, player));
+
+        foreach (var opponent in Players.Where(opponent => opponent != player && !opponent.IsBankrupt && Railroads.Any(railroad => railroad.Owner == opponent)))
+        {
+            var viaOpponent = FindCheapestRoute(
+                startNodeId,
+                destNodeId,
+                player,
+                canRide: railroad => railroad.Owner == opponent || !IsUnfriendlyRailroadForPlayer(player, railroad.Index));
+            if (viaOpponent is not null && viaOpponent.Segments.Any(segment => RailroadsByIndex.TryGetValue(segment.RailroadIndex, out var railroad) && railroad.Owner == opponent))
+            {
+                Offer(AlternativeRouteKind.ViaPlayer, viaOpponent, opponent);
+            }
+        }
+
+        return alternatives;
+    }
+
+    /// <summary>
+    /// Whether one of the railroads at the node is the player's own, unowned, or one they're grandfathered on: a city
+    /// the player can reach or leave without paying an opponent, or a dot on such track.
+    /// </summary>
+    private bool IsFriendlyCityNodeForPlayer(Player player, string nodeId)
+    {
+        return _adjacency.TryGetValue(nodeId, out var edges)
+            && edges.Any(edge => !IsUnfriendlyRailroadForPlayer(player, edge.RailroadIndex));
+    }
+
+    /// <summary>
     /// What the active player's move is planned from: the turn, where they are, the movement left, and the trip.
     /// Nothing else the planner reads changes while they move.
     /// </summary>
@@ -1153,11 +1240,12 @@ public sealed class GameEngine : ObservableBase
         });
 
         LastApproachDecision = decision;
-        if (!decision.LayUp)
-        {
-            return route;
-        }
+        return decision.LayUp ? BuildLayUpRoute(player, startNodeId, decision) : route;
+    }
 
+    /// <summary>The route that lays up as <paramref name="decision"/> found: this turn's walk, then on to the destination.</summary>
+    private Route BuildLayUpRoute(Player player, string startNodeId, DestinationApproachDecision decision)
+    {
         var nodeIds = new List<string> { startNodeId };
         var segments = new List<RouteSegment>();
         foreach (var step in decision.LayUpSteps.Concat(decision.ContinuationSteps))
@@ -1169,7 +1257,7 @@ public sealed class GameEngine : ObservableBase
         return new Route(
             nodeIds,
             segments,
-            PriceRoute(segments, player, feeGroupsOwedThisTurn, CurrentTurn.MovementRemaining, futureTurnMovementCapacity));
+            PriceRoute(segments, player, GetFeeGroupsOwedThisTurn(player), CurrentTurn.MovementRemaining, GetAverageMovementPerTurn(player.LocomotiveType)));
     }
 
     /// <summary>What the player collects on reaching their destination from where this trip started; 0 when the chart has no payout.</summary>
@@ -3599,6 +3687,7 @@ public sealed class GameEngine : ObservableBase
     /// <paramref name="startsNextTurn"/> ignores this turn's roll and fees, also avoids
     /// <paramref name="extraUsedSegments"/>, and is null when the search fails. <paramref name="extraTurnWeight"/> is
     /// added to a route's weight for each turn it needs after the first, when arriving sooner is worth that much.
+    /// With <paramref name="canRide"/>, the route keeps to the railroads it allows and is null when there's no such route.
     /// </summary>
     private Route? FindCheapestRoute(
         string startNodeId,
@@ -3606,7 +3695,8 @@ public sealed class GameEngine : ObservableBase
         Player player,
         HashSet<SegmentKey>? extraUsedSegments = null,
         bool startsNextTurn = false,
-        int extraTurnWeight = 0)
+        int extraTurnWeight = 0,
+        Func<Railroad, bool>? canRide = null)
     {
         var routePlanningStopwatch = Stopwatch.StartNew();
         // Later turns move an average roll; the first turn moves what's left of this turn's roll (e.g. a bonus out), so
@@ -3705,7 +3795,8 @@ public sealed class GameEngine : ObservableBase
                     continue;
                 }
 
-                if (!RailroadsByIndex.TryGetValue(edge.RailroadIndex, out var railroad))
+                if (!RailroadsByIndex.TryGetValue(edge.RailroadIndex, out var railroad)
+                    || (canRide is not null && !canRide(railroad)))
                 {
                     continue;
                 }
@@ -3791,7 +3882,8 @@ public sealed class GameEngine : ObservableBase
             return BuildRouteFromPlanningResult(startState, bestDestination, previous);
         }
 
-        if (startsNextTurn)
+        // The fallback below can't keep to the railroads allowed.
+        if (startsNextTurn || canRide is not null)
         {
             return null;
         }
@@ -3979,6 +4071,78 @@ public sealed class GameEngine : ObservableBase
         }
 
         return new Route(nodeIds, segments, 0);
+    }
+
+    /// <summary>
+    /// The most direct route that keeps off opponents' railroads wherever it can: the fewest dots on opponents' track,
+    /// then the fewest dots, on track not yet ridden this trip. Fees aren't weighed beyond that. Null when there's no way.
+    /// </summary>
+    private Route? FindDirectRoute(string startNodeId, string destNodeId, Player player)
+    {
+        // Any number of dots costs less than one dot on an opponent's railroad.
+        const int OpponentDotCost = 10_000;
+
+        var distances = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [startNodeId] = 0 };
+        var previous = new Dictionary<string, RouteGraphEdge>(StringComparer.OrdinalIgnoreCase);
+        var settled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new PriorityQueue<string, int>();
+        queue.Enqueue(startNodeId, 0);
+
+        while (queue.TryDequeue(out var nodeId, out var distance))
+        {
+            if (!settled.Add(nodeId))
+            {
+                continue;
+            }
+
+            if (string.Equals(nodeId, destNodeId, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            if (!_adjacency.TryGetValue(nodeId, out var edges))
+            {
+                continue;
+            }
+
+            foreach (var edge in edges)
+            {
+                // Track already ridden on this trip can't be ridden again.
+                if (settled.Contains(edge.ToNodeId) || edge.UsesAny(player.UsedSegments))
+                {
+                    continue;
+                }
+
+                var next = distance + (IsUnfriendlyRailroadForPlayer(player, edge.RailroadIndex) ? OpponentDotCost : 1);
+                if (distances.TryGetValue(edge.ToNodeId, out var known) && known <= next)
+                {
+                    continue;
+                }
+
+                distances[edge.ToNodeId] = next;
+                previous[edge.ToNodeId] = edge;
+                queue.Enqueue(edge.ToNodeId, next);
+            }
+        }
+
+        if (!settled.Contains(destNodeId))
+        {
+            return null;
+        }
+
+        var segments = new List<RouteSegment>();
+        for (var nodeId = destNodeId; !string.Equals(nodeId, startNodeId, StringComparison.OrdinalIgnoreCase); nodeId = previous[nodeId].FromNodeId)
+        {
+            var edge = previous[nodeId];
+            segments.Add(new RouteSegment { FromNodeId = edge.FromNodeId, ToNodeId = edge.ToNodeId, RailroadIndex = edge.RailroadIndex });
+        }
+
+        segments.Reverse();
+        var nodeIds = segments.Select(segment => segment.ToNodeId).Prepend(startNodeId).ToList();
+        return new Route(
+            nodeIds,
+            segments,
+            PriceRoute(segments, player, GetFeeGroupsOwedThisTurn(player), CurrentTurn.MovementRemaining, GetAverageMovementPerTurn(player.LocomotiveType)));
     }
 
     /// <summary>Average dots moved per turn, rounded the same way as the player's route suggestions.</summary>

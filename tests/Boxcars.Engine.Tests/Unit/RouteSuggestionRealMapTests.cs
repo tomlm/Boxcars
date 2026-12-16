@@ -206,6 +206,107 @@ public class RouteSuggestionRealMapTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void AlternativeRoutes_WhenTheRecommendationLaysUp_StayFriendlyIsTheRecommendation()
+    {
+        // The Nashville lay-up above: only Rat Bastard serves Nashville, and going in rides his railroads this roll.
+        // The recommendation lays up, so Friendly (the lay-up) comes first as the recommendation, and going in on his
+        // lines is offered after it.
+        var (engine, player) = PlaceGame3ccdPlayer("5:113", "Oklahoma City", "Nashville", whiteDice: [1, 6], redDie: 4);
+        var ratBastard = engine.Players.First(candidate => candidate.Name == "Rat Bastard");
+
+        var suggestion = EngineRouteSuggestion.Suggest(engine, player.Index, new RouteSuggestionOptions());
+        foreach (var alternative in suggestion.Alternatives)
+        {
+            output.WriteLine($"{alternative.Kind} {alternative.Label}{(alternative.IsRecommended ? " (recommended)" : string.Empty)}");
+            WriteSuggestion(engine, alternative.Route);
+        }
+
+        Assert.True(suggestion.Approach?.LayUp);
+        var stayFriendly = suggestion.Alternatives[0];
+        Assert.Equal(AlternativeRouteKind.StayFriendly, stayFriendly.Kind);
+        Assert.True(stayFriendly.IsRecommended);
+        Assert.Equal(suggestion.NodeIds, stayFriendly.Route.NodeIds);
+        Assert.Single(suggestion.Alternatives, alternative => alternative.IsRecommended);
+
+        var viaRatBastard = Assert.Single(suggestion.Alternatives, alternative => alternative.ViaPlayerIndex == ratBastard.Index);
+        Assert.Equal(AlternativeRouteKind.ViaPlayer, viaRatBastard.Kind);
+        Assert.False(viaRatBastard.IsRecommended);
+        Assert.Equal("Rat Bastard", viaRatBastard.Label);
+        Assert.Contains(viaRatBastard.Route.Segments.Take(11), segment => segment.OwnershipCategory == RailroadOwnershipCategory.Unfriendly);
+        Assert.Equal(FindCityNode(engine, "Nashville"), viaRatBastard.Route.NodeIds[^1]);
+
+        // Direct keeps off opponents' track wherever it can, so it rides no more of it than any other way in.
+        if (suggestion.Alternatives.FirstOrDefault(alternative => alternative.Kind == AlternativeRouteKind.Direct) is { } direct)
+        {
+            static int OpponentDots(RouteSuggestionResult route) => route.Segments.Count(segment => segment.OwnershipCategory == RailroadOwnershipCategory.Unfriendly);
+            Assert.All(suggestion.Alternatives, alternative => Assert.True(OpponentDots(direct.Route) <= OpponentDots(alternative.Route)));
+        }
+
+        // Friendly, then Direct, then the routes via opponents.
+        var kindOrder = suggestion.Alternatives.Select(alternative => (int)alternative.Kind).ToList();
+        Assert.Equal(kindOrder.Order(), kindOrder);
+    }
+
+    [Fact]
+    public void AlternativeRoutes_WhenThisRollStaysOnOwnRailroads_AreNotOffered()
+    {
+        // The Kansas City -> Columbus position above: only opponents serve Columbus, but this roll's 8 dots stay on
+        // thermous's own railroads, so there's nothing to choose yet.
+        var engine = CreateEngine(StandardGameOwners);
+        var player = PlaceActivePlayer(engine, "thermous", "San Diego", "Columbus", LocomotiveType.Superchief, movementRemaining: 8);
+        player.CurrentNodeId = "4:66";
+        engine.CurrentTurn.DiceResult = new DiceResult([1, 2], 5);
+        foreach (var segmentKey in new[]
+        {
+            "7:41|7:42|14", "7:42|7:68|14", "7:68|7:43|14", "7:43|7:35|21", "7:35|7:40|21", "7:40|7:39|21",
+            "7:39|7:38|21", "7:38|7:37|21", "7:37|7:36|21", "7:36|7:17|21", "7:17|7:15|21", "7:15|7:14|21",
+            "7:14|7:7|21", "7:7|7:8|21", "7:8|7:9|21", "7:9|7:2|21", "7:2|4:68|23", "4:68|4:66|11"
+        })
+        {
+            var parts = segmentKey.Split('|');
+            player.UsedSegments.Add(new SegmentKey(parts[0], parts[1], int.Parse(parts[2])));
+        }
+
+        var suggestion = EngineRouteSuggestion.Suggest(engine, player.Index, new RouteSuggestionOptions());
+
+        Assert.Equal(RouteSuggestionStatus.Success, suggestion.Status);
+        Assert.Empty(suggestion.Alternatives);
+    }
+
+    [Fact]
+    public void AlternativeRoutes_WhenStartingOnAnOpponentsTrack_OfferWhichRailroadToLeaveOn()
+    {
+        // Issue #70's position: Connecto on thermous's UP, seven dots from its own SLSF, headed to Richmond. Starting on
+        // an opponent's track, the move rides it this roll, so the ways off it are offered.
+        var engine = CreateEngine(LateGameOwners);
+        var player = PlaceActivePlayer(engine, "Connecto", "Sacramento", "Richmond", LocomotiveType.Superchief, movementRemaining: 7);
+        player.CurrentNodeId = "6:8";
+        var thermous = engine.Players.First(candidate => candidate.Name == "thermous");
+
+        var suggestion = EngineRouteSuggestion.Suggest(engine, player.Index, new RouteSuggestionOptions());
+        foreach (var alternative in suggestion.Alternatives)
+        {
+            output.WriteLine($"{alternative.Kind} {alternative.Label}{(alternative.IsRecommended ? " (recommended)" : string.Empty)}");
+            WriteSuggestion(engine, alternative.Route);
+        }
+
+        Assert.Equal(RouteSuggestionStatus.Success, suggestion.Status);
+        Assert.NotEmpty(suggestion.Alternatives);
+        Assert.Contains(suggestion.Alternatives, alternative => alternative.ViaPlayerIndex == thermous.Index);
+        Assert.Single(suggestion.Alternatives, alternative => alternative.IsRecommended);
+    }
+
+    [Fact]
+    public void AlternativeRoutes_ForACityPickedFromTheMap_AreNotOffered()
+    {
+        var (engine, player) = PlaceGame3ccdPlayer("5:113", "Oklahoma City", "Nashville", whiteDice: [1, 6], redDie: 4);
+
+        var suggestion = EngineRouteSuggestion.Suggest(engine, player.Index, new RouteSuggestionOptions { DestinationNodeId = FindCityNode(engine, "Nashville") });
+
+        Assert.Empty(suggestion.Alternatives);
+    }
+
+    [Fact]
     public void FrontRunner_BeforeAnyoneHasAnnouncingCash_LevelCash_HasTheMostEarningPower()
     {
         // thermous and El Cheapo own 8 railroads each, Balenco 5. With cash level, the network decides.

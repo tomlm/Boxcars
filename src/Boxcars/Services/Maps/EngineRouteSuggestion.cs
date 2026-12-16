@@ -31,20 +31,52 @@ public static class EngineRouteSuggestion
             };
         }
 
-        var startNodeId = route.NodeIds.Count > 0 ? route.NodeIds[0] : string.Empty;
-        var destinationNodeId = route.NodeIds.Count > 0 ? route.NodeIds[^1] : startNodeId;
         if (route.Segments.Count == 0)
         {
+            var startNodeId = route.NodeIds.Count > 0 ? route.NodeIds[0] : string.Empty;
             return new RouteSuggestionResult
             {
                 Status = RouteSuggestionStatus.NoRoute,
                 Message = "No route found.",
                 StartNodeId = startNodeId,
-                DestinationNodeId = options.DestinationNodeId ?? destinationNodeId,
+                DestinationNodeId = options.DestinationNodeId ?? startNodeId,
                 NodeIds = [startNodeId]
             };
         }
 
+        var approach = player == engine.CurrentTurn.ActivePlayer ? engine.LastApproachDecision : null;
+        // Alternatives are for the player's own destination, not a city picked from the map.
+        var alternatives = options.DestinationNodeId is null
+            ? engine.SuggestAlternativeRoutes(playerIndex, route)
+                .Select(alternative => new RouteSuggestionAlternative
+                {
+                    Kind = alternative.Kind,
+                    Label = alternative.Kind switch
+                    {
+                        AlternativeRouteKind.Direct => "Direct",
+                        AlternativeRouteKind.StayFriendly => "Friendly",
+                        _ => alternative.ViaPlayer?.Name ?? "Other"
+                    },
+                    ViaPlayerIndex = alternative.ViaPlayer?.Index,
+                    IsRecommended = alternative.IsRecommended,
+                    Route = ToResult(engine, playerIndex, alternative.Route, approach: null, alternatives: [])
+                })
+                .ToList()
+            : [];
+
+        return ToResult(engine, playerIndex, route, approach, alternatives);
+    }
+
+    private static RouteSuggestionResult ToResult(
+        RailBaronGameEngine engine,
+        int playerIndex,
+        Boxcars.Engine.Domain.Route route,
+        DestinationApproachDecision? approach,
+        List<RouteSuggestionAlternative> alternatives)
+    {
+        var player = engine.Players[playerIndex];
+        var startNodeId = route.NodeIds[0];
+        var destinationNodeId = route.NodeIds[^1];
         var costs = engine.GetRouteSegmentCosts(playerIndex, route);
         var segments = route.Segments
             .Select((segment, index) => new RouteSuggestionSegment
@@ -68,11 +100,12 @@ public static class EngineRouteSuggestion
             Segments = segments,
             TotalTurns = segments.Sum(segment => segment.Turns),
             TotalCost = route.TotalCost,
-            Approach = player == engine.CurrentTurn.ActivePlayer ? engine.LastApproachDecision : null,
+            Approach = approach,
             ArrivalBonus = engine.GetArrivalBonus(playerIndex, route),
             RoverTargetPlayerName = engine.GetPlayersRoveredBy(playerIndex, route) is { Count: > 0 } rovered
                 ? string.Join(" and ", rovered.Select(roveredPlayer => roveredPlayer.Name))
-                : null
+                : null,
+            Alternatives = alternatives
         };
     }
 

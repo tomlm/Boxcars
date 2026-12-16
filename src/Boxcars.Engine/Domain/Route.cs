@@ -92,6 +92,27 @@ public sealed class RouteSuggestionOptions
 /// <param name="FeeAdded">The fee riding it adds, given what the turn has already paid for.</param>
 public readonly record struct RouteSegmentCost(bool StartsTurn, int FeePerTurn, int FeeAdded);
 
+/// <summary>What kind of route a <see cref="AlternativeRoute"/> is, in the order they're offered.</summary>
+public enum AlternativeRouteKind
+{
+    /// <summary>Lays up: spends this roll on the player's own or public track and goes in next turn.</summary>
+    StayFriendly,
+
+    /// <summary>The fewest dots to the destination that keep off opponents' railroads wherever they can.</summary>
+    Direct,
+
+    /// <summary>Keeps to the player's own and public track, plus one opponent's railroads.</summary>
+    ViaPlayer
+}
+
+/// <summary>
+/// Another way to make this roll's move than the recommended route, for the player to choose (see
+/// <see cref="GameEngine.SuggestAlternativeRoutes"/>).
+/// </summary>
+/// <param name="ViaPlayer">For <see cref="AlternativeRouteKind.ViaPlayer"/>: the opponent whose railroads it rides.</param>
+/// <param name="IsRecommended">It makes the same move this roll as the recommended route, so it is the recommendation.</param>
+public sealed record AlternativeRoute(AlternativeRouteKind Kind, Route Route, Player? ViaPlayer = null, bool IsRecommended = false);
+
 /// <summary>What a bonus does for a move that reaches a destination only opponents serve.</summary>
 public enum ArrivalBonus
 {
