@@ -32,9 +32,8 @@ public class GameSettingsHomeSelectionFlowTests
         Assert.Equal(0, phase.PlayerIndex);
         Assert.Equal("Alice", phase.PlayerName);
         Assert.Equal("NE", phase.RegionCode);
-        Assert.Equal("New York", phase.CurrentHomeCityName);
+        // The city drawn for Alice is only a placeholder in their region, so the options don't single it out.
         Assert.Equal(["Boston", "New York"], phase.Options.Select(option => option.CityName).ToArray());
-        Assert.True(phase.Options.Single(option => option.CityName == "New York").IsCurrentSelection);
         Assert.True(phase.CanConfirm);
     }
 

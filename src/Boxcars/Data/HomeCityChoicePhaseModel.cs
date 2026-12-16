@@ -10,8 +10,6 @@ public sealed class HomeCityChoicePhaseModel
 
     public string RegionName { get; init; } = string.Empty;
 
-    public string CurrentHomeCityName { get; init; } = string.Empty;
-
     public IReadOnlyList<HomeCityOption> Options { get; init; } = [];
 
     public bool CanConfirm { get; init; }
@@ -20,6 +18,4 @@ public sealed class HomeCityChoicePhaseModel
 public sealed class HomeCityOption
 {
     public string CityName { get; init; } = string.Empty;
-
-    public bool IsCurrentSelection { get; init; }
 }
