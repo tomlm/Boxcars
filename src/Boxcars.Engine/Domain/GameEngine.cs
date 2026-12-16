@@ -3384,12 +3384,14 @@ public sealed class GameEngine : ObservableBase
             return;
         }
 
-        var preservedFee = previousOwner is null
-            ? GetPublicFee(_settings)
-            : GetUnfriendlyFee(_settings, AllRailroadsSold);
-
+        // Each rider keeps the rate they rode it at: the public fee on an unowned railroad, their own railroad's fee for
+        // the seller (issue #200: selling the railroad they're on mustn't cost them the opponent's rate to get off it),
+        // and the opponent's fee for anyone else.
         foreach (var rider in Players.Where(player => player != newOwner && IsPlayerOnRailroadNode(player, railroadIndex)))
         {
+            var preservedFee = previousOwner is null ? GetPublicFee(_settings)
+                : previousOwner == rider ? GetPrivateFee(_settings)
+                : GetUnfriendlyFee(_settings, AllRailroadsSold);
             GrantGrandfatheredAccess(rider, railroadIndex, preservedFee);
         }
     }
