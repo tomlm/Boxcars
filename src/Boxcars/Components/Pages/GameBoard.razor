@@ -406,7 +406,13 @@ else
                                         <MovementStatusPanel State="@_turnViewState" UsePaper="false" ArrivalBonus="@CurrentRouteArrivalBonus" RoverTargetPlayerName="@CurrentRouteRoverTargetPlayerName" />
                                         @if (ShouldShowMoveButton)
                                         {
-                                            <MudStack Row="true" Spacing="2" Class="flex-shrink-0 flex-grow-0">
+                                            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-shrink-0 flex-grow-0">
+                                                @if (IsDestinationFriendlyNow is bool destinationFriendly)
+                                                {
+                                                    <MudText Typo="Typo.body2" Class="font-weight-bold" Color="@(destinationFriendly ? MudBlazor.Color.Success : MudBlazor.Color.Error)">
+                                                        @(destinationFriendly ? "[FRIENDLY]" : "[UNFRIENDLY]")
+                                                    </MudText>
+                                                }
                                                 <MudButton Variant="@(RecommendAutoMove ? Variant.Outlined : Variant.Filled)"
                                                            Color="@(RecommendAutoMove ? MudBlazor.Color.Primary : MudBlazor.Color.Success)"
                                                            Disabled="@(!CanCommitMoveAction)"
@@ -931,6 +937,28 @@ else
         || (CurrentRouteMoveCount > 0 && AutoMoveDeclinedThisRoute);
 
     private string CommitMoveActionLabel => IsPendingBonusMove ? "MOVE BONUS" : "MOVE";
+
+    /// <summary>
+    /// Whether the active player's destination is friendly under railroad ownership right now (one of its railroads is
+    /// theirs or unowned); null when there's no destination or map. Shown beside MOVE/AUTOMOVE, since an opponent can
+    /// buy the last friendly railroad into the city mid-trip.
+    /// </summary>
+    private bool? IsDestinationFriendlyNow
+    {
+        get
+        {
+            if (_gameState is null
+                || _playerBoardMapDefinition is null
+                || _gameState.ActivePlayerIndex < 0
+                || _gameState.ActivePlayerIndex >= _gameState.Players.Count
+                || _gameState.Players[_gameState.ActivePlayerIndex].DestinationCityName is not { Length: > 0 } destinationCityName)
+            {
+                return null;
+            }
+
+            return OperatingCapitalService.IsFriendlyCity(_playerBoardMapDefinition, _gameState, _gameState.ActivePlayerIndex, destinationCityName);
+        }
+    }
 
     // AUTOMOVE beside MOVE turns automove on for the rest of the trip.
     private bool ShouldShowAutoMoveButton => !AutoMove && IsAuthenticatedUserActivePlayer;
@@ -2169,6 +2197,9 @@ else
                     TripDestinationLabel = string.IsNullOrWhiteSpace(player.DestinationCityName)
                         ? player.CurrentCityName
                         : player.DestinationCityName,
+                    IsDestinationFriendly = _playerBoardMapDefinition is null || string.IsNullOrWhiteSpace(player.DestinationCityName)
+                        ? null
+                        : OperatingCapitalService.IsFriendlyCity(_playerBoardMapDefinition, state, index, player.DestinationCityName),
                     DistanceToDestination = player.DistanceToDestination ?? CalculateDistanceToDestination(player),
                     Payoff = CalculateTripPayoff(player),
                     Cash = player.Cash,
@@ -4510,6 +4541,7 @@ _turnViewState.SelectedRoutePreview.MoveCount;
                     IsAtDestination = player.IsAtDestination,
                     TripStartLabel = player.TripStartLabel,
                     TripDestinationLabel = player.TripDestinationLabel,
+                    IsDestinationFriendly = player.IsDestinationFriendly,
                     DistanceToDestination = player.DistanceToDestination,
                     Payoff = player.Payoff,
                     Cash = player.Cash,

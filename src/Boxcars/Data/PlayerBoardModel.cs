@@ -36,6 +36,12 @@ public sealed class PlayerBoardModel
     public string TripDestinationLabel { get; init; } = string.Empty;
 
     /// <summary>
+    /// Whether the destination is friendly under railroad ownership right now (one of its railroads is the player's or
+    /// unowned); null when the player has no destination.
+    /// </summary>
+    public bool? IsDestinationFriendly { get; init; }
+
+    /// <summary>
     /// Distance (nodes remaining) to destination. Relevant only when not at destination.
     /// </summary>
     public int DistanceToDestination { get; init; }
