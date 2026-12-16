@@ -75,6 +75,30 @@ public sealed class RouteSuggestionResult
 
     /// <summary>The declared opponent this route chases to rover, instead of heading for the destination; null when it doesn't.</summary>
     public string? RoverTargetPlayerName { get; init; }
+
+    /// <summary>
+    /// The ways to make this roll's move, offered beside MOVE when the destination is unfriendly or the player starts on
+    /// opponents' track, and the move would ride an opponent's railroad (see
+    /// <see cref="Boxcars.Engine.Domain.GameEngine.SuggestAlternativeRoutes"/>).
+    /// </summary>
+    public List<RouteSuggestionAlternative> Alternatives { get; init; } = [];
+}
+
+/// <summary>An alternative route the player can plot instead of the recommended one.</summary>
+public sealed class RouteSuggestionAlternative
+{
+    public required Boxcars.Engine.Domain.AlternativeRouteKind Kind { get; init; }
+
+    /// <summary>What the option is called: Friendly, Direct, or the opponent's name.</summary>
+    public required string Label { get; init; }
+
+    /// <summary>It makes the same move this roll as the recommended route, so it is the recommendation.</summary>
+    public bool IsRecommended { get; init; }
+
+    /// <summary>For a route via an opponent's railroads: that opponent's seat.</summary>
+    public int? ViaPlayerIndex { get; init; }
+
+    public required RouteSuggestionResult Route { get; init; }
 }
 
 public enum RouteSuggestionHighlightType

@@ -159,10 +159,11 @@ public static class OperatingCapitalService
     }
 
     /// <summary>
-    /// Whether a railroad serving the city lets the player leave without paying an opponent. Unknown cities count
-    /// as friendly so the reserve never jumps on missing map data.
+    /// Whether a railroad serving the city, as railroads are owned in <paramref name="state"/>, is the player's own or
+    /// unowned, so they can reach or leave it without paying an opponent. Unknown cities count as friendly so nothing
+    /// jumps on missing map data.
     /// </summary>
-    private static bool IsFriendlyCity(MapDefinition mapDefinition, GameState state, int playerIndex, string cityName)
+    public static bool IsFriendlyCity(MapDefinition mapDefinition, GameState state, int playerIndex, string cityName)
     {
         var city = mapDefinition.Cities.FirstOrDefault(candidate => string.Equals(candidate.Name, cityName, StringComparison.OrdinalIgnoreCase));
         var region = city is null

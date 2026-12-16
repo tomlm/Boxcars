@@ -1410,9 +1410,23 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
         if (snapshotAfterAction.Turn.ArrivalResolution is not null
             && !AreArrivalResolutionsEquivalent(snapshotBeforeAction.Turn.ArrivalResolution, snapshotAfterAction.Turn.ArrivalResolution))
         {
-            AddToPlayerStatistic(playersBySeatIndex, snapshotAfterAction.Turn.ArrivalResolution.PlayerIndex, state =>
+            var arrival = snapshotAfterAction.Turn.ArrivalResolution;
+
+            // A destination is unfriendly if it is unfriendly when the player gets there, not when it was drawn:
+            // an opponent can buy the last friendly railroad into the city mid-trip. Arrival comes before the
+            // purchase phase, so this snapshot's ownership is the ownership the player arrived under.
+            var arrivedUnfriendly = mapDefinition is not null
+                && !OperatingCapitalService.IsFriendlyCity(mapDefinition, snapshotAfterAction, arrival.PlayerIndex, arrival.DestinationCityName);
+
+            AddToPlayerStatistic(playersBySeatIndex, arrival.PlayerIndex, state =>
             {
-                state.TotalPayoffsCollected += Math.Max(0, snapshotAfterAction.Turn.ArrivalResolution.PayoutAmount);
+                state.TotalPayoffsCollected += Math.Max(0, arrival.PayoutAmount);
+
+                if (arrivedUnfriendly)
+                {
+                    state.UnfriendlyDestinationCount++;
+                    MarkDestinationLogEntryUnfriendly(state.DestinationLogEntries, arrival.DestinationCityName);
+                }
             });
         }
 
@@ -1435,33 +1449,37 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
             });
         }
 
-        ApplyDestinationAssignmentChanges(playersBySeatIndex, mapDefinition, snapshotBeforeAction, snapshotAfterAction);
+        ApplyDestinationAssignmentChanges(playersBySeatIndex, snapshotBeforeAction, snapshotAfterAction);
 
         ApplyRailroadOwnershipChanges(playersBySeatIndex, snapshotBeforeAction, snapshotAfterAction);
     }
+    /// <summary>
+    /// Counts and logs each newly drawn destination. Whether it was unfriendly is decided on arrival, which marks
+    /// the log entry with a trailing <c>*</c>.
+    /// </summary>
     private static void ApplyDestinationAssignmentChanges(
         Dictionary<int, Player> playerStatesBySeatIndex,
-        MapDefinition? mapDefinition,
         RailBaronGameState snapshotBeforeAction,
         RailBaronGameState snapshotAfterAction)
     {
         foreach (var destinationAssignment in ResolveAssignedDestinations(snapshotBeforeAction, snapshotAfterAction))
         {
-            var isFriendlyDestination = IsFriendlyDestination(mapDefinition, snapshotAfterAction, destinationAssignment.PlayerIndex, destinationAssignment.DestinationCityName);
-            var destinationLogEntry = isFriendlyDestination
-                ? destinationAssignment.DestinationCityName
-                : string.Concat(destinationAssignment.DestinationCityName, "*");
-
             AddToPlayerStatistic(playerStatesBySeatIndex, destinationAssignment.PlayerIndex, state =>
             {
                 state.DestinationCount++;
-                if (!isFriendlyDestination)
-                {
-                    state.UnfriendlyDestinationCount++;
-                }
-
-                state.DestinationLogEntries.Add(destinationLogEntry);
+                state.DestinationLogEntries.Add(destinationAssignment.DestinationCityName);
             });
+        }
+    }
+
+    /// <summary>Marks the latest log entry for <paramref name="destinationCityName"/> unfriendly (trailing <c>*</c>).</summary>
+    private static void MarkDestinationLogEntryUnfriendly(List<string> destinationLogEntries, string destinationCityName)
+    {
+        var entryIndex = destinationLogEntries.FindLastIndex(entry =>
+            string.Equals(entry, destinationCityName, StringComparison.OrdinalIgnoreCase));
+        if (entryIndex >= 0)
+        {
+            destinationLogEntries[entryIndex] = string.Concat(destinationLogEntries[entryIndex], "*");
         }
     }
 
@@ -1541,54 +1559,6 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
         }
 
         return assignedDestinations;
-    }
-
-    private static bool IsFriendlyDestination(
-        MapDefinition? mapDefinition,
-        RailBaronGameState snapshotAfterAction,
-        int playerIndex,
-        string destinationCityName)
-    {
-        if (mapDefinition is null)
-        {
-            return true;
-        }
-
-        var destinationCity = mapDefinition.Cities.FirstOrDefault(city =>
-            string.Equals(city.Name, destinationCityName, StringComparison.OrdinalIgnoreCase));
-        if (destinationCity?.MapDotIndex is not int dotIndex)
-        {
-            return true;
-        }
-
-        var regionIndex = mapDefinition.Regions.FirstOrDefault(region =>
-            string.Equals(region.Code, destinationCity.RegionCode, StringComparison.OrdinalIgnoreCase))?.Index;
-        if (!regionIndex.HasValue)
-        {
-            return true;
-        }
-
-        var servingRailroadIndices = mapDefinition.RailroadRouteSegments
-            .Where(segment => SegmentTouchesCity(segment, regionIndex.Value, dotIndex))
-            .Select(segment => segment.RailroadIndex)
-            .Distinct()
-            .ToList();
-        if (servingRailroadIndices.Count == 0)
-        {
-            return false;
-        }
-
-        return servingRailroadIndices.Any(railroadIndex =>
-        {
-            var ownerIndex = snapshotAfterAction.RailroadOwnership.GetValueOrDefault(railroadIndex);
-            return !ownerIndex.HasValue || ownerIndex.Value == playerIndex;
-        });
-    }
-
-    private static bool SegmentTouchesCity(RailroadRouteSegmentDefinition segment, int regionIndex, int dotIndex)
-    {
-        return (segment.StartRegionIndex == regionIndex && segment.StartDotIndex == dotIndex)
-            || (segment.EndRegionIndex == regionIndex && segment.EndDotIndex == dotIndex);
     }
 
     private static void IncrementEngineRollStatistics(Dictionary<int, Player> playerStatesBySeatIndex, int playerIndex, string engineType, int rollTotal)

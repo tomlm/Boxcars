@@ -406,7 +406,7 @@ else
                                         <MovementStatusPanel State="@_turnViewState" UsePaper="false" ArrivalBonus="@CurrentRouteArrivalBonus" RoverTargetPlayerName="@CurrentRouteRoverTargetPlayerName" />
                                         @if (ShouldShowMoveButton)
                                         {
-                                            <MudStack Row="true" Spacing="2" Class="flex-shrink-0 flex-grow-0">
+                                            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-shrink-0 flex-grow-0">
                                                 <MudButton Variant="@(RecommendAutoMove ? Variant.Outlined : Variant.Filled)"
                                                            Color="@(RecommendAutoMove ? MudBlazor.Color.Primary : MudBlazor.Color.Success)"
                                                            Disabled="@(!CanCommitMoveAction)"
@@ -415,12 +415,24 @@ else
                                                 </MudButton>
                                                 @if (ShouldShowAutoMoveButton)
                                                 {
-                                                    <MudButton Variant="@(RecommendAutoMove ? Variant.Filled : Variant.Outlined)"
-                                                               Color="@(RecommendAutoMove ? MudBlazor.Color.Success : MudBlazor.Color.Primary)"
+                                                    <MudButton Variant="Variant.Filled"
+                                                               Color="@(RecommendAutoMove ? MudBlazor.Color.Success : MudBlazor.Color.Info)"
                                                                Disabled="@(!CanCommitMoveAction)"
                                                                OnClick="OnAutoMoveActionAsync">
                                                         AUTOMOVE
                                                     </MudButton>
+                                                }
+                                                @if (RouteOptions is { Count: > 0 } routeOptions)
+                                                {
+                                                    @* The routes to choose between, grouped like the tab bar; the recommended one comes first. *@
+                                                    <MudToggleGroup T="string" Value="@PlottedRouteOptionKey" ValueChanged="OnRouteOptionSelectedAsync"
+                                                                    Color="MudBlazor.Color.Primary" Size="Size.Small"
+                                                                    Disabled="@_awaitingAuthoritativeUpdate" Class="flex-shrink-0">
+                                                        @foreach (var routeOption in routeOptions)
+                                                        {
+                                                            <MudToggleItem T="string" Value="@routeOption.Key" Text="@routeOption.Label" />
+                                                        }
+                                                    </MudToggleGroup>
                                                 }
                                             </MudStack>
                                         }
@@ -931,6 +943,116 @@ else
         || (CurrentRouteMoveCount > 0 && AutoMoveDeclinedThisRoute);
 
     private string CommitMoveActionLabel => IsPendingBonusMove ? "MOVE BONUS" : "MOVE";
+
+    // Which of the suggestion's alternatives is plotted; null for the recommended route.
+    private int? _plottedAlternativeIndex;
+
+    private const string RecommendedRouteOptionKey = "recommended";
+    private const string CustomRouteOptionKey = "custom";
+
+    /// <summary>A way to make this roll's move, one of the choices beside MOVE.</summary>
+    /// <param name="Key">Identifies the option in the toggle group.</param>
+    /// <param name="AlternativeIndex">Index into the suggestion's alternatives; null for the recommended route or a custom one.</param>
+    /// <param name="IsCustom">The route the player plots by hand.</param>
+    private sealed record RouteOption(string Key, string Label, int? AlternativeIndex = null, bool IsCustom = false);
+
+    /// <summary>
+    /// The routes the player can plot for this roll's move, always in this order: Friendly (lay up), Direct, Via each
+    /// opponent (the engine's alternatives, see RouteSuggestionResult.Alternatives, offered only when the destination is
+    /// unfriendly or the player starts on opponents' track, and the move would ride an opponent's railroad), then Custom,
+    /// the route the player plots by hand. The
+    /// one that makes the recommended move is starred and plots the recommended route; when none does, a starred
+    /// Recommended option comes first. So the recommended route and Custom are always there on the player's own move;
+    /// empty only when there's no suggested route.
+    /// </summary>
+    private IReadOnlyList<RouteOption> RouteOptions
+    {
+        get
+        {
+            if (!IsAuthenticatedUserActivePlayer
+                || _gameMap?.RouteSuggestion is not { Status: RouteSuggestionStatus.Success } suggestion)
+            {
+                return [];
+            }
+
+            var options = suggestion.Alternatives.Select((alternative, index) =>
+            {
+                var label = alternative.Kind switch
+                {
+                    AlternativeRouteKind.Direct => "Direct",
+                    AlternativeRouteKind.StayFriendly => "Friendly",
+                    _ => $"Via {ResolveRouteOptionPlayerName(alternative.ViaPlayerIndex, alternative.Label)}"
+                };
+                return alternative.IsRecommended
+                    ? new RouteOption(RecommendedRouteOptionKey, $"{label} ★")
+                    : new RouteOption($"alternative:{index}", label, AlternativeIndex: index);
+            }).ToList();
+            if (!options.Any(option => option.Key == RecommendedRouteOptionKey))
+            {
+                options.Insert(0, new RouteOption(RecommendedRouteOptionKey, "Recommended ★"));
+            }
+
+            options.Add(new RouteOption(CustomRouteOptionKey, "Custom", IsCustom: true));
+            return options;
+        }
+    }
+
+    // The name a player's card shows, so the options match the cards.
+    private string ResolveRouteOptionPlayerName(int? playerIndex, string? fallbackName)
+    {
+        return _players.FirstOrDefault(player => player.Index == playerIndex)?.Name
+            ?? fallbackName
+            ?? "Opponent";
+    }
+
+    // A route plotted by hand shows as Custom, whichever suggestion it was plotted over.
+    private string PlottedRouteOptionKey => _gameMap?.IsCustomRoutePlotted == true
+        ? CustomRouteOptionKey
+        : _plottedAlternativeIndex is int index
+            ? $"alternative:{index}"
+            : RecommendedRouteOptionKey;
+
+    private Task OnRouteOptionSelectedAsync(string key)
+    {
+        return RouteOptions.FirstOrDefault(option => option.Key == key) is { } option
+            ? PlotRouteOptionAsync(option)
+            : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Plots one of the route options for this roll's move. The recommended route stays the suggestion, so automove
+    /// never takes an alternative: the player clicks MOVE. The move's notes and the route others see follow the plot.
+    /// Custom brings back the route the player plotted by hand, or clears the route to their position to plot one.
+    /// </summary>
+    private async Task PlotRouteOptionAsync(RouteOption option)
+    {
+        if (option.IsCustom)
+        {
+            if (_gameMap is not null)
+            {
+                await _gameMap.PlotCustomRouteAsync();
+                StateHasChanged();
+            }
+
+            return;
+        }
+
+        var alternativeIndex = option.AlternativeIndex;
+        if (_gameMap?.RouteSuggestion is not { Status: RouteSuggestionStatus.Success } suggestion
+            || (alternativeIndex is int index && (index < 0 || index >= suggestion.Alternatives.Count)))
+        {
+            return;
+        }
+
+        var plotted = alternativeIndex is int alternative ? suggestion.Alternatives[alternative].Route : suggestion;
+        _plottedAlternativeIndex = alternativeIndex;
+        _suggestedRouteToShare = plotted.Segments.Select(segment => new SharedRouteSegment(segment.FromNodeId, segment.ToNodeId, segment.RailroadIndex)).ToList();
+        ShareRoutePreview();
+        _routeArrivalBonus = plotted.ArrivalBonus;
+        _routeRoverTargetPlayerName = plotted.RoverTargetPlayerName;
+        await _gameMap.PlotAlternativeAsync(alternativeIndex is null ? null : plotted);
+        StateHasChanged();
+    }
 
     // AUTOMOVE beside MOVE turns automove on for the rest of the trip.
     private bool ShouldShowAutoMoveButton => !AutoMove && IsAuthenticatedUserActivePlayer;
@@ -1656,6 +1778,7 @@ else
     private async Task OnRouteSuggestionChangedAsync(RouteSuggestionResult suggestion)
     {
         ReportRouteSuggestionFailure(suggestion);
+        _plottedAlternativeIndex = null;
         _suggestedRouteToShare = suggestion.Status == RouteSuggestionStatus.Success
             ? suggestion.Segments.Select(segment => new SharedRouteSegment(segment.FromNodeId, segment.ToNodeId, segment.RailroadIndex)).ToList()
             : [];
@@ -2169,6 +2292,9 @@ else
                     TripDestinationLabel = string.IsNullOrWhiteSpace(player.DestinationCityName)
                         ? player.CurrentCityName
                         : player.DestinationCityName,
+                    IsDestinationFriendly = _playerBoardMapDefinition is null || string.IsNullOrWhiteSpace(player.DestinationCityName)
+                        ? null
+                        : OperatingCapitalService.IsFriendlyCity(_playerBoardMapDefinition, state, index, player.DestinationCityName),
                     DistanceToDestination = player.DistanceToDestination ?? CalculateDistanceToDestination(player),
                     Payoff = CalculateTripPayoff(player),
                     Cash = player.Cash,
@@ -4510,6 +4636,7 @@ _turnViewState.SelectedRoutePreview.MoveCount;
                     IsAtDestination = player.IsAtDestination,
                     TripStartLabel = player.TripStartLabel,
                     TripDestinationLabel = player.TripDestinationLabel,
+                    IsDestinationFriendly = player.IsDestinationFriendly,
                     DistanceToDestination = player.DistanceToDestination,
                     Payoff = player.Payoff,
                     Cash = player.Cash,

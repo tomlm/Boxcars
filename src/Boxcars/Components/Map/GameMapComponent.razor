@@ -335,6 +335,27 @@
 		Logger.LogWarning("[GameMapComponent] SuggestRouteAsync complete");
 	}
 
+	/// <summary>Plots an alternative to the route suggestion, or the suggestion again with null.</summary>
+	public async Task PlotAlternativeAsync(RouteSuggestionResult? alternative)
+	{
+		if (_mapComponent is not null)
+		{
+			await _mapComponent.PlotAlternativeAsync(alternative);
+		}
+	}
+
+	/// <summary>Whether the plotted route is the player's own rather than a suggested one.</summary>
+	public bool IsCustomRoutePlotted => _mapComponent?.IsCustomRoutePlotted == true;
+
+	/// <summary>Plots the route the player plotted by hand for this move, or clears it back to their position to plot one.</summary>
+	public async Task PlotCustomRouteAsync()
+	{
+		if (_mapComponent is not null)
+		{
+			await _mapComponent.PlotCustomRouteAsync();
+		}
+	}
+
 	public void ShowMoveAnimation(IReadOnlyList<string> segmentKeys, string playerColor)
 	{
 		_mapComponent?.ShowMoveAnimation(segmentKeys, playerColor);

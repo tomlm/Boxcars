@@ -545,6 +545,87 @@
     private readonly HashSet<int> _projectedOwnedRailroadIndices = [];
     private MapRouteContext? _routeContext;
     private RouteSuggestionResult? _routeSuggestion;
+
+    // An alternative to the suggestion the player picked to plot instead; null while the suggestion itself is plotted.
+    private RouteSuggestionResult? _plottedAlternative;
+
+    // The route drawn on the map and applied to the selection: the picked alternative, else the suggestion.
+    private RouteSuggestionResult? PlottedSuggestion => _plottedAlternative ?? _routeSuggestion;
+
+    // The route the player plotted by hand for this move, kept so they can switch to a suggested route and back.
+    private readonly List<RouteGraphEdge> _customRouteSegments = new();
+    private readonly List<string> _customRouteNodeIds = new();
+
+    /// <summary>Whether the plotted route is the player's own: plotted by hand, or picked with <see cref="PlotCustomRouteAsync"/>.</summary>
+    public bool IsCustomRoutePlotted { get; private set; }
+
+    private void ClearRouteSuggestion()
+    {
+        _routeSuggestion = null;
+        _plottedAlternative = null;
+        ClearCustomRoute();
+    }
+
+    private void ClearCustomRoute()
+    {
+        _customRouteSegments.Clear();
+        _customRouteNodeIds.Clear();
+        IsCustomRoutePlotted = false;
+    }
+
+    /// <summary>
+    /// Keeps the selection as the custom route when the player has plotted something other than the start of the
+    /// plotted suggestion. An empty selection leaves the custom route as it was.
+    /// </summary>
+    private void SaveCustomRouteIfEdited()
+    {
+        if (_selectedRouteSegments.Count == 0 || PlottedSuggestion is not { Status: RouteSuggestionStatus.Success } plotted)
+        {
+            return;
+        }
+
+        var followsPlotted = _selectedRouteSegments.Count <= plotted.Segments.Count
+            && _selectedRouteSegments.Select((segment, index) => (segment, suggested: plotted.Segments[index]))
+                .All(pair => string.Equals(pair.segment.FromNodeId, pair.suggested.FromNodeId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pair.segment.ToNodeId, pair.suggested.ToNodeId, StringComparison.OrdinalIgnoreCase)
+                    && pair.segment.RailroadIndex == pair.suggested.RailroadIndex);
+        if (followsPlotted)
+        {
+            return;
+        }
+
+        _customRouteSegments.Clear();
+        _customRouteSegments.AddRange(_selectedRouteSegments);
+        _customRouteNodeIds.Clear();
+        _customRouteNodeIds.AddRange(_selectedRouteNodeIds);
+        IsCustomRoutePlotted = true;
+    }
+
+    /// <summary>
+    /// Plots the route the player plotted by hand for this move, or, when they haven't, clears the route back to their
+    /// current position so they can plot one.
+    /// </summary>
+    public async Task PlotCustomRouteAsync()
+    {
+        IsCustomRoutePlotted = true;
+        _selectedRouteSegments.Clear();
+        _selectedRouteNodeIds.Clear();
+        if (_customRouteSegments.Count > 0)
+        {
+            _selectedRouteSegments.AddRange(_customRouteSegments);
+            _selectedRouteNodeIds.AddRange(_customRouteNodeIds);
+        }
+        else if (!string.IsNullOrWhiteSpace(_routeStartNodeId))
+        {
+            _selectedRouteNodeIds.Add(_routeStartNodeId);
+        }
+
+        // Keep the suggestion from being plotted over the cleared route.
+        _suggestedRouteSelectionDismissed = true;
+        ResetRouteCycleState();
+        await NotifyRoutePreviewChangedAsync();
+        await InvokeAsync(StateHasChanged);
+    }
     private string? _routeStartNodeId;
     private string? _routeStartNodeName;
     private string? _destinationCityName;
@@ -599,16 +680,16 @@
             InitializeRouteSelectionFromPlayerStates();
             ApplyPendingRestoredRouteSelection();
 
-            if (_routeSuggestion is not null)
+            if (PlottedSuggestion is { } plottedSuggestion)
             {
                 if (_selectedRouteSegments.Count == 0
-                    && _routeSuggestion.Status == RouteSuggestionStatus.Success
+                    && plottedSuggestion.Status == RouteSuggestionStatus.Success
                     && ShouldAutoApplySuggestedRouteSelection())
                 {
-                    ApplySuggestionToSelection(_routeSuggestion);
+                    ApplySuggestionToSelection(plottedSuggestion);
                 }
 
-                BuildSuggestionHighlights(_routeSuggestion);
+                BuildSuggestionHighlights(plottedSuggestion);
             }
 
             return;
@@ -630,7 +711,7 @@
         {
             _selectedRouteSegments.Clear();
             _selectedRouteNodeIds.Clear();
-            _routeSuggestion = null;
+            ClearRouteSuggestion();
             _routeSuggestionSegmentOverlays.Clear();
             ResetRouteCycleState();
 
@@ -698,7 +779,7 @@
         _routeStartNodeName = null;
         _destinationCityName = null;
         _destinationNodeId = null;
-        _routeSuggestion = null;
+        ClearRouteSuggestion();
         _routeSuggestionSegmentOverlays.Clear();
         ResetRouteCycleState();
         DismissRouteNodeRailMenu();
@@ -1202,10 +1283,10 @@
                 ResetRouteCycleState();
                 _ = NotifyRoutePreviewChangedAsync();
             }
-            else if (_routeSuggestion is not null && _routeSuggestion.Status == RouteSuggestionStatus.Success)
+            else if (PlottedSuggestion is { Status: RouteSuggestionStatus.Success } plottedSuggestion)
             {
                 // No selection + suggestion available → apply suggested route
-                ApplySuggestionToSelection(_routeSuggestion);
+                ApplySuggestionToSelection(plottedSuggestion);
             }
             else if (!string.IsNullOrWhiteSpace(_destinationNodeId))
             {
@@ -1809,6 +1890,8 @@
             sw.ElapsedMilliseconds, suggestion.Status, suggestion.Segments.Count, suggestion.Message ?? "(none)");
 
         _routeSuggestion = suggestion;
+        _plottedAlternative = null;
+        ClearCustomRoute();
 
         if (applySuggestionToSelection && ShouldAutoApplySuggestedRouteSelection())
         {
@@ -1887,6 +1970,25 @@
     private string ResolveCurrentPlayerNodeId()
     {
         return _routeStartNodeId ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Plots one of the suggestion's alternatives (or, with null, the suggestion again) as the selected route and draws
+    /// it. <see cref="RouteSuggestion"/> stays the recommended route, so the board can tell the player picked another.
+    /// </summary>
+    public async Task PlotAlternativeAsync(RouteSuggestionResult? alternative)
+    {
+        if (_routeSuggestion is null)
+        {
+            return;
+        }
+
+        _plottedAlternative = alternative;
+        IsCustomRoutePlotted = false;
+        var plotted = PlottedSuggestion!;
+        ApplySuggestionToSelection(plotted);
+        BuildSuggestionHighlights(plotted);
+        await InvokeAsync(StateHasChanged);
     }
 
     private void ApplySuggestionToSelection(RouteSuggestionResult suggestion)
@@ -2459,7 +2561,7 @@
                 _destinationCityName = null;
                 _selectedRouteNodeIds.Clear();
                 _selectedRouteSegments.Clear();
-                _routeSuggestion = null;
+                ClearRouteSuggestion();
                 _routeSuggestionSegmentOverlays.Clear();
                 ResetRouteCycleState();
             }
@@ -2508,7 +2610,7 @@
         _selectedRouteNodeIds.Add(routeNode.NodeId);
         _selectedRouteSegments.Clear();
         _suggestedRouteSelectionDismissed = false;
-        _routeSuggestion = null;
+        ClearRouteSuggestion();
         _routeSuggestionSegmentOverlays.Clear();
         ResetRouteCycleState();
 
@@ -2941,6 +3043,7 @@
 
     private Task NotifyRoutePreviewChangedAsync()
     {
+        SaveCustomRouteIfEdited();
         if (!RoutePreviewChanged.HasDelegate)
         {
             return Task.CompletedTask;

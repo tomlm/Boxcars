@@ -194,7 +194,17 @@
                             else
                             {
                                 <MudText Typo="Typo.subtitle2" Style="@TripLineStyle">Trip:</MudText>
-                                <MudText Typo="Typo.caption" Style="@TripLineStyle">@SlangNames.Apply(player.TripStartLabel, SlangMode) @("=>") @SlangNames.Apply(player.TripDestinationLabel, SlangMode)</MudText>
+                                <MudText Typo="Typo.caption" Style="@TripLineStyle">@SlangNames.Apply(player.TripStartLabel, SlangMode) @("=>")</MudText>
+                                @if (player.IsDestinationFriendly is bool destinationFriendly)
+                                {
+                                    @* White on solid green (friendly) or red (unfriendly): readable on any player colour. *@
+                                    <MudChip T="string" Variant="Variant.Filled" Size="Size.Small" Label="true" Class="ma-0 font-weight-bold"
+                                             Color="@(destinationFriendly ? Color.Success : Color.Error)">@SlangNames.Apply(player.TripDestinationLabel, SlangMode)</MudChip>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.caption" Style="@TripLineStyle">@SlangNames.Apply(player.TripDestinationLabel, SlangMode)</MudText>
+                                }
                             }
                         </MudStack>
                         @if (!player.IsAtDestination)
