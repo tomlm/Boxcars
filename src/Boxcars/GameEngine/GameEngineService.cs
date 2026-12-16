@@ -579,7 +579,7 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
 #pragma warning restore CA1848 // Use the LoggerMessage delegates
                         }
 
-                        PublishStateChanged(queuedAction.GameId, gameEngine.ToSnapshot());
+                        PublishStateChanged(queuedAction.GameId, await SnapshotWithSeatControlAsync(queuedAction.GameId, gameEngine));
                         continue;
                     }
 
@@ -601,7 +601,8 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
 
                     if (_gameEngines.TryGetValue(queuedAction.GameId, out var failedGameEngine))
                     {
-                        PublishStateChanged(queuedAction.GameId, failedGameEngine.ToSnapshot());
+                        // Boards save seat control from the state they're sent, so it must carry each seat's control.
+                        PublishStateChanged(queuedAction.GameId, await SnapshotWithSeatControlAsync(queuedAction.GameId, failedGameEngine));
                     }
                 }
                 finally
@@ -1025,6 +1026,11 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
             .Select(GameSeatStateProjection.Clone)
             .ToList();
 
+        // The seat control as last read from what's saved, to tell the flow's own changes from ones saved elsewhere.
+        var savedPlayerStates = playerStates
+            .Select(GameSeatStateProjection.Clone)
+            .ToList();
+
         await _botTurnService.EnsureBotSeatControlStatesAsync(gameId, playerStates, gameEntity.CreatorId, cancellationToken);
 
         var snapshot = gameEngine.ToSnapshot();
@@ -1034,6 +1040,8 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
 
         for (var step = 0; step < AutomaticTurnFlowStepLimit; step++)
         {
+            await SyncSeatControlsAsync(gameId, playerStates, savedPlayerStates, cancellationToken);
+
             if (_mapDefinition is not null)
             {
                 var allAiAuctionAction = await _botTurnService.TryResolveAllAiAuctionAsync(
@@ -1044,6 +1052,7 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
                     cancellationToken);
                 if (allAiAuctionAction is not null)
                 {
+                    await SyncSeatControlsAsync(gameId, playerStates, savedPlayerStates, cancellationToken);
                     var snapshotBeforeResolution = snapshot;
                     snapshot = gameEngine.ToSnapshot();
                     ApplySeatAndControlMetadata(snapshot, gameEntity, playerStates);
@@ -1094,6 +1103,7 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
             {
                 await ProcessTurnAsync(gameEntity, playerStates, gameEngine, automaticAction, cancellationToken);
             }
+            await SyncSeatControlsAsync(gameId, playerStates, savedPlayerStates, cancellationToken);
             snapshot = gameEngine.ToSnapshot();
             ApplySeatAndControlMetadata(snapshot, gameEntity, playerStates);
             ApplyStatisticsDelta(gameEngine, _mapDefinition, gameEngine.Settings, snapshotBeforeAction, snapshot);
@@ -1339,6 +1349,44 @@ public sealed class GameEngineService : BackgroundService, IGameEngine
         _ = updatedPlayerStates;
         _ = cancellationToken;
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Picks up seat control saved elsewhere since the automatic flow last read it, such as a player put on AI from the
+    /// board, for every seat the flow hasn't changed itself. The flow saves every seat's control with each action, so
+    /// without this a long run of bot turns wrote its old copy over the change (issue #203). A seat the flow did change
+    /// keeps the flow's control until the flow saves it. <paramref name="savedPlayerStates"/> holds the control as last
+    /// read from what's saved: a seat whose control still matches it is one the flow hasn't changed.
+    /// </summary>
+    private async Task SyncSeatControlsAsync(
+        string gameId,
+        List<GameSeatState> playerStates,
+        List<GameSeatState> savedPlayerStates,
+        CancellationToken cancellationToken)
+    {
+        var latestPlayerStates = await GetGameSeatStatesAsync(gameId, cancellationToken);
+        for (var index = 0; index < playerStates.Count && index < savedPlayerStates.Count && index < latestPlayerStates.Count; index++)
+        {
+            if (AreBotControlColumnsEqual(playerStates[index], savedPlayerStates[index]))
+            {
+                playerStates[index].Control = GameSeatStateProjection.CloneControl(latestPlayerStates[index].Control);
+            }
+
+            savedPlayerStates[index] = GameSeatStateProjection.Clone(latestPlayerStates[index]);
+        }
+    }
+
+    /// <summary>The engine's state with each seat's saved control, as every state published to boards must have.</summary>
+    private async Task<RailBaronGameState> SnapshotWithSeatControlAsync(string gameId, RailBaronGameEngine gameEngine)
+    {
+        var snapshot = gameEngine.ToSnapshot();
+        var playerStates = await GetGameSeatStatesAsync(gameId, CancellationToken.None);
+        for (var index = 0; index < snapshot.Players.Count; index++)
+        {
+            snapshot.Players[index].Control = GameSeatStateProjection.BuildControlState(index < playerStates.Count ? playerStates[index] : null);
+        }
+
+        return snapshot;
     }
 
     private static void ApplySeatAndControlMetadata(

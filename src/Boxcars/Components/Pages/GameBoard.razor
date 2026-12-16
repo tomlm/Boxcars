@@ -5479,7 +5479,14 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             ClearActiveBotControl(slotUserId, "Player control selected.");
         }
 
-        await PersistPlayerStatesAndRefreshAsync(game, "Unable to update seat control.", notifyNewItems: true);
+        // Only the seats changed here are saved: this page's copy of the others may be out of date, and saving it would
+        // undo a change made elsewhere, such as another player put on AI (issue #203).
+        var changedSeatIndices = (game.Seats ?? [])
+            .Where(seat => string.Equals(seat.PlayerUserId, slotUserId, StringComparison.OrdinalIgnoreCase))
+            .Select(seat => seat.SeatIndex)
+            .Append(request.PlayerIndex)
+            .ToHashSet();
+        await PersistPlayerStatesAndRefreshAsync(game, "Unable to update seat control.", notifyNewItems: true, changedSeatIndices);
 
         if (!changed)
         {
@@ -5488,9 +5495,13 @@ _turnViewState.SelectedRoutePreview.MoveCount;
         }
     }
 
-    private async Task<bool> PersistPlayerStatesAndRefreshAsync(GameEntity game, string saveErrorMessage, bool notifyNewItems)
+    /// <summary>Saves the control of the seats in <paramref name="seatIndices"/>, leaving the others as saved.</summary>
+    private async Task<bool> PersistPlayerStatesAndRefreshAsync(GameEntity game, string saveErrorMessage, bool notifyNewItems, IReadOnlySet<int> seatIndices)
     {
-        var updateResult = await GameService.UpdateSeatStatesAsync(game.GameId, GetCurrentPlayerStates(), CancellationToken.None);
+        var changedSeatStates = GetCurrentPlayerStates()
+            .Where(seatState => seatIndices.Contains(seatState.SeatIndex))
+            .ToList();
+        var updateResult = await GameService.UpdateSeatStatesAsync(game.GameId, changedSeatStates, CancellationToken.None);
         if (!updateResult.Succeeded || updateResult.Game is null)
         {
             ShowNotification(updateResult.ErrorMessage ?? saveErrorMessage, updateResult.IsConflict ? Severity.Warning : Severity.Error);
