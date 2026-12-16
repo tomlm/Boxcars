@@ -135,6 +135,69 @@ public class UseFeesTests
     }
 
     [Fact]
+    public void AuctioningTheRailroadTheSellerIsOn_GrandfathersTheSellerAtTheirOwnRailroadRate()
+    {
+        // Issue #200: B'Jerr auctioned the CB&Q while riding it and was grandfathered at the opponent's rate, so getting
+        // off it cost $10,000 instead of the $1,000 they paid on their own railroad.
+        var (engine, _) = GameEngineFixture.CreateTestEngine();
+        var seller = engine.Players[0];
+        var winner = engine.Players[1];
+        var railroad = engine.Railroads.First(rr => rr.Index == 0);
+
+        seller.Cash = 100_000;
+        winner.Cash = 100_000;
+        railroad.Owner = seller;
+        seller.OwnedRailroads.Add(railroad);
+        seller.CurrentNodeId = "0:0";
+        seller.CurrentCity = engine.MapDefinition.Cities.First(city => string.Equals(city.Name, "New York", StringComparison.Ordinal));
+
+        engine.ResolveAuction(railroad, winner, 20_000);
+
+        Assert.Equal(winner, railroad.Owner);
+        Assert.Equal(1_000, seller.GrandfatheredRailroadFees[railroad.Index]);
+
+        engine.CurrentTurn.ActivePlayer = seller;
+        engine.CurrentTurn.Phase = TurnPhase.Move;
+        engine.CurrentTurn.MovementAllowance = 1;
+        engine.CurrentTurn.MovementRemaining = 1;
+        seller.Destination = engine.MapDefinition.Cities.First(city => string.Equals(city.Name, "Miami", StringComparison.Ordinal));
+        seller.TripOriginCity = seller.CurrentCity;
+        seller.ActiveRoute = new Route(
+            ["0:0", "0:1"],
+            [new RouteSegment { FromNodeId = "0:0", ToNodeId = "0:1", RailroadIndex = railroad.Index }],
+            0);
+        seller.RouteProgressIndex = 0;
+
+        var sellerCashBefore = seller.Cash;
+        var winnerCashBefore = winner.Cash;
+
+        engine.MoveAlongRoute(1);
+
+        Assert.Equal(sellerCashBefore - 1_000, seller.Cash);
+        Assert.Equal(winnerCashBefore + 1_000, winner.Cash);
+    }
+
+    [Fact]
+    public void AuctioningARailroad_GrandfathersAnotherRiderOnItAtTheOpponentRate()
+    {
+        // Only the seller rode it as their own; anyone else on it was already paying the opponent's rate.
+        var (engine, _) = GameEngineFixture.CreateTestEngine(["Alice", "Bob", "Carol"]);
+        var seller = engine.Players[0];
+        var winner = engine.Players[1];
+        var rider = engine.Players.First(player => player != seller && player != winner);
+        var railroad = engine.Railroads.First(rr => rr.Index == 0);
+
+        winner.Cash = 100_000;
+        railroad.Owner = seller;
+        seller.OwnedRailroads.Add(railroad);
+        rider.CurrentNodeId = "0:0";
+
+        engine.ResolveAuction(railroad, winner, 20_000);
+
+        Assert.Equal(GE.GetUnfriendlyFee(engine.Settings, engine.AllRailroadsSold), rider.GrandfatheredRailroadFees[railroad.Index]);
+    }
+
+    [Fact]
     public void BuyRailroad_WhenAnotherPlayerIsNotConnectedToThatRailroad_DoesNotGrandfatherThatPlayer()
     {
         var (engine, _) = GameEngineFixture.CreateTestEngine();
