@@ -32,13 +32,11 @@
             }
         </MudChipSet>
 
-        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Spacing="4">
-            <MudText Typo="Typo.caption">
-                Current home: @SlangNames.Apply(Phase.CurrentHomeCityName, SlangMode)
-            </MudText>
+        @* Until they choose, a player has a region, not a home: the city drawn for them is only where they start. *@
+        <MudStack Row="true" Justify="Justify.FlexEnd" AlignItems="AlignItems.Center" Spacing="4">
             <MudButton Variant="Variant.Filled"
                        Color="MudBlazor.Color.Primary"
-                       Disabled="@(!CanConfirm || IsBusy)"
+                       Disabled="@(!CanConfirm || IsBusy || string.IsNullOrWhiteSpace(SelectedCityName))"
                        OnClick="ConfirmRequested">
                 Confirm Home City
             </MudButton>

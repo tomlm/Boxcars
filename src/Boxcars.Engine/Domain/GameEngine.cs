@@ -2868,14 +2868,17 @@ public sealed class GameEngine : ObservableBase
         var regionCode = player.HomeCity.RegionCode;
         var regionName = MapDefinition.Regions.FirstOrDefault(region => string.Equals(region.Code, regionCode, StringComparison.OrdinalIgnoreCase))?.Name
             ?? regionCode;
+        // Only homes players have chosen are taken. The ones drawn for players still to choose are just where they
+        // start, so the first to choose can have any city in the region (issue #201); a later player whose drawn home
+        // was taken that way chooses another.
         var claimedHomeCities = Players
-            .Where(otherPlayer => otherPlayer != player)
+            .Where(otherPlayer => otherPlayer != player && otherPlayer.HasResolvedHomeCityChoice)
             .Select(otherPlayer => otherPlayer.HomeCity.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var eligibleCityNames = MapDefinition.Cities
             .Where(city => string.Equals(city.RegionCode, regionCode, StringComparison.OrdinalIgnoreCase))
             .Select(city => city.Name)
-            .Where(cityName => !claimedHomeCities.Contains(cityName) || string.Equals(cityName, player.HomeCity.Name, StringComparison.OrdinalIgnoreCase))
+            .Where(cityName => !claimedHomeCities.Contains(cityName))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(cityName => cityName, StringComparer.OrdinalIgnoreCase)
             .ToList();

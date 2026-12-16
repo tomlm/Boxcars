@@ -947,6 +947,24 @@ else
     // Which of the suggestion's alternatives is plotted; null for the recommended route.
     private int? _plottedAlternativeIndex;
 
+    /// <summary>
+    /// What a player card shows as the player's home: with home-city choice on, a player who hasn't chosen yet has a
+    /// region, not a home (the city drawn for them is only where they start), so it's the region's name until they do.
+    /// </summary>
+    private string ResolveHomeLabel(Boxcars.Engine.Persistence.PlayerState player, Boxcars.Engine.Persistence.GameSettings settings)
+    {
+        if (!settings.HomeCityChoice || player.HasResolvedHomeCityChoice)
+        {
+            return player.HomeCityName;
+        }
+
+        var regionCode = _playerBoardMapDefinition?.Cities
+            .FirstOrDefault(city => string.Equals(city.Name, player.HomeCityName, StringComparison.OrdinalIgnoreCase))?.RegionCode;
+        return _playerBoardMapDefinition?.Regions
+            .FirstOrDefault(region => string.Equals(region.Code, regionCode, StringComparison.OrdinalIgnoreCase))?.Name
+            ?? player.HomeCityName;
+    }
+
     private const string RecommendedRouteOptionKey = "recommended";
     private const string CustomRouteOptionKey = "custom";
 
@@ -2302,7 +2320,7 @@ else
                     IsDelegatedToCurrentUser = isDelegatedToCurrentUser,
                     KeepCashSecret = keepCashSecret,
                     AnnouncingCashThreshold = resolvedSettings.AnnouncingCash,
-                    HomeCity = player.HomeCityName,
+                    HomeCity = ResolveHomeLabel(player, resolvedSettings),
                     HasDeclared = player.HasDeclared,
                     AlternateCity = player.AlternateDestinationCityName ?? string.Empty,
                     IsActiveTurn = index == state.ActivePlayerIndex,
@@ -3256,11 +3274,10 @@ _turnViewState.SelectedRoutePreview.MoveCount;
             .Select(option => option.CityName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        if (string.IsNullOrWhiteSpace(_selectedHomeCityName) || !availableCityNames.Contains(_selectedHomeCityName))
+        // Nothing is picked for the player: the city drawn for them is only a placeholder in their region.
+        if (!string.IsNullOrWhiteSpace(_selectedHomeCityName) && !availableCityNames.Contains(_selectedHomeCityName))
         {
-            _selectedHomeCityName = availableCityNames.Contains(CurrentHomeCityChoicePhase.CurrentHomeCityName)
-                ? CurrentHomeCityChoicePhase.CurrentHomeCityName
-                : CurrentHomeCityChoicePhase.Options[0].CityName;
+            _selectedHomeCityName = null;
         }
     }
 

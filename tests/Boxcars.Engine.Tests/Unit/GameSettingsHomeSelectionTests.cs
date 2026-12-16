@@ -65,6 +65,42 @@ public class GameSettingsHomeSelectionTests
     }
 
     [Fact]
+    public void ChooseHomeCity_FirstToChoose_CanTakeTheHomeDrawnForAPlayerStillToChoose()
+    {
+        // Issue #201: B'Jerr chose first but couldn't pick Billings, the home drawn for B'umpus, who hadn't chosen yet.
+        var settings = GameSettings.Default with
+        {
+            HomeCityChoice = true,
+            HomeSwapping = false
+        };
+        var map = GameEngineFixture.CreateTestMap();
+        var random = new FixedRandomProvider();
+        random.QueueWeightedDraw(0);
+        random.QueueWeightedDraw(0);
+        random.QueueWeightedDraw(0);
+        random.QueueWeightedDraw(0);
+        var engine = new GE(map, GameEngineFixture.DefaultPlayerNames, random, settings);
+        var second = engine.Players[1];
+        var secondDrawnHome = second.HomeCity.Name;
+
+        var firstChoice = engine.CurrentTurn.PendingHomeCityChoice;
+        Assert.NotNull(firstChoice);
+        Assert.Equal(engine.Players[0].HomeCity.RegionCode, second.HomeCity.RegionCode);
+        Assert.Contains(secondDrawnHome, firstChoice.EligibleCityNames, StringComparer.OrdinalIgnoreCase);
+
+        engine.ChooseHomeCity(secondDrawnHome);
+        engine.CurrentTurn.Phase = TurnPhase.EndTurn;
+        engine.EndTurn();
+
+        // The second player's drawn home is taken now, so they choose another.
+        var secondChoice = engine.CurrentTurn.PendingHomeCityChoice;
+        Assert.NotNull(secondChoice);
+        Assert.Equal(1, secondChoice.PlayerIndex);
+        Assert.DoesNotContain(secondDrawnHome, secondChoice.EligibleCityNames, StringComparer.OrdinalIgnoreCase);
+        Assert.Throws<InvalidOperationException>(() => engine.ChooseHomeCity(secondDrawnHome));
+    }
+
+    [Fact]
     public void DrawDestination_FirstTripWithHomeSwapping_PresentsSwapAndAllowsHomeDestinationSwap()
     {
         var settings = GameSettings.Default with

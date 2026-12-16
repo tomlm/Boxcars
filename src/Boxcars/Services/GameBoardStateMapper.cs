@@ -915,11 +915,8 @@ public sealed class GameBoardStateMapper(
 
         var pendingHomeCityChoice = state.Turn.PendingHomeCityChoice;
         var options = pendingHomeCityChoice.EligibleCityNames
-            .Select(cityName => new HomeCityOption
-            {
-                CityName = cityName,
-                IsCurrentSelection = string.Equals(cityName, pendingHomeCityChoice.CurrentHomeCityName, StringComparison.OrdinalIgnoreCase)
-            })
+            // The city drawn for the player is only a placeholder in their region, so none is marked as theirs.
+            .Select(cityName => new HomeCityOption { CityName = cityName })
             .OrderBy(option => option.CityName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -929,7 +926,6 @@ public sealed class GameBoardStateMapper(
             PlayerName = activePlayer.Name,
             RegionCode = pendingHomeCityChoice.RegionCode,
             RegionName = pendingHomeCityChoice.RegionName,
-            CurrentHomeCityName = pendingHomeCityChoice.CurrentHomeCityName,
             Options = options,
             CanConfirm = options.Count > 0
         };
